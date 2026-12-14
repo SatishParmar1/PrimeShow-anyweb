@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../config/app_config.dart';
+import '../design/design.dart';
+import '../models/saved_site.dart';
+import 'site_card.dart';
 
 enum MoreActionType {
   openPath,
@@ -18,101 +21,138 @@ class MoreAction {
   final String? path;
 }
 
-/// Shows the "More" bottom sheet and returns the chosen action (or null).
+/// Shows the shell menu (a Violet sheet drawn over the website) and returns
+/// the chosen action (or null).
 ///
 /// [links] are the site's own pages (shown under "Browse"); pass an empty
 /// list for websites without a menu.
 Future<MoreAction?> showMoreSheet(
   BuildContext context, {
   required String currentPath,
+  required SavedSite site,
   List<MenuLink> links = const [],
 }) {
   return showModalBottomSheet<MoreAction>(
     context: context,
-    backgroundColor: AppConfig.surfaceColor,
+    backgroundColor: LbColors.violet,
     isScrollControlled: true,
-    showDragHandle: true,
+    // Drawn by the sheet itself in Cream (the theme's handle is for light
+    // sheets).
+    showDragHandle: false,
     useSafeArea: true,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(LbRadius.xxl)),
     ),
-    builder: (context) => _MoreSheet(currentPath: currentPath, links: links),
+    builder: (context) =>
+        _MoreSheet(currentPath: currentPath, links: links, site: site),
   );
 }
 
 class _MoreSheet extends StatelessWidget {
-  const _MoreSheet({required this.currentPath, required this.links});
+  const _MoreSheet({
+    required this.currentPath,
+    required this.links,
+    required this.site,
+  });
 
   final String currentPath;
   final List<MenuLink> links;
+  final SavedSite site;
 
   @override
   Widget build(BuildContext context) {
+    void pick(MoreActionType type, [String? path]) =>
+        Navigator.pop(context, MoreAction(type, path));
+
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        padding: const EdgeInsets.fromLTRB(
+          LbSpace.md,
+          0,
+          LbSpace.md,
+          LbSpace.md,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (links.isNotEmpty) ...[
-            const _SectionTitle('Browse'),
-            GridView.count(
-              crossAxisCount: 3,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 1.15,
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(
+                  top: LbSpace.xs,
+                  bottom: LbSpace.md,
+                ),
+                width: 36,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: LbColors.onDarkHandle,
+                  borderRadius: BorderRadius.circular(LbRadius.pill),
+                ),
+              ),
+            ),
+            _SiteHeader(site: site),
+            const SizedBox(height: LbSpace.md),
+            _ToolGrid(
               children: [
-                for (final (i, link) in links.indexed)
-                  _LinkTile(
-                    link: link,
-                    autofocus: i == 0, // TV remote starts on the first item
-                    selected: currentPath == link.path ||
-                        currentPath.startsWith('${link.path}/'),
-                    onTap: () => Navigator.pop(
-                      context,
-                      MoreAction(MoreActionType.openPath, link.path),
-                    ),
-                  ),
+                _ToolTile(
+                  Icons.grid_view_rounded,
+                  'Lobby',
+                  () => pick(MoreActionType.sites),
+                  autofocus: links.isEmpty,
+                ),
+                _ToolTile(
+                  Icons.refresh_rounded,
+                  'Reload',
+                  () => pick(MoreActionType.reload),
+                ),
+                _ToolTile(
+                  Icons.ios_share_rounded,
+                  'Share',
+                  () => pick(MoreActionType.share),
+                ),
+                _ToolTile(
+                  Icons.link_rounded,
+                  'Copy link',
+                  () => pick(MoreActionType.copyLink),
+                ),
               ],
             ),
-            const SizedBox(height: 20),
-            ],
-            const _SectionTitle('App'),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: _ActionRow(Icons.apps_rounded, 'My websites',
-                  () => Navigator.pop(context, const MoreAction(MoreActionType.sites)),
-                  showDivider: false, autofocus: links.isEmpty),
-            ),
-            const SizedBox(height: 20),
-            const _SectionTitle('This page'),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
+            if (links.isNotEmpty) ...[
+              const SizedBox(height: LbSpace.lg),
+              const _SectionLabel('Browse'),
+              const SizedBox(height: LbSpace.sm - 2),
+              _ToolGrid(
                 children: [
-                  _ActionRow(Icons.share_outlined, 'Share',
-                      () => Navigator.pop(context, const MoreAction(MoreActionType.share))),
-                  _ActionRow(Icons.link_rounded, 'Copy link',
-                      () => Navigator.pop(context, const MoreAction(MoreActionType.copyLink))),
-                  _ActionRow(Icons.open_in_browser_rounded, 'Open in browser',
-                      () => Navigator.pop(context, const MoreAction(MoreActionType.openInBrowser))),
-                  _ActionRow(Icons.refresh_rounded, 'Reload',
-                      () => Navigator.pop(context, const MoreAction(MoreActionType.reload))),
-                  _ActionRow(Icons.cleaning_services_outlined, 'Clear cache',
-                      () => Navigator.pop(context, const MoreAction(MoreActionType.clearCache)),
-                      showDivider: false),
+                  for (final (i, link) in links.indexed)
+                    _ToolTile(
+                      link.icon,
+                      link.label,
+                      () => pick(MoreActionType.openPath, link.path),
+                      // TV remote starts on the first item.
+                      autofocus: i == 0,
+                      selected: link.matches(currentPath),
+                    ),
                 ],
               ),
+            ],
+            const SizedBox(height: LbSpace.md),
+            LbGroup(
+              onDark: true,
+              radius: LbRadius.lg,
+              children: [
+                _ActionRow(
+                  Icons.open_in_new_rounded,
+                  'Open in browser',
+                  () => pick(MoreActionType.openInBrowser),
+                  trailing: Icons.north_east_rounded,
+                ),
+                _ActionRow(
+                  Icons.cleaning_services_outlined,
+                  'Clear cache',
+                  () => pick(MoreActionType.clearCache),
+                ),
+              ],
             ),
           ],
         ),
@@ -121,69 +161,161 @@ class _MoreSheet extends StatelessWidget {
   }
 }
 
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.text);
+/// The open site: icon, name and address with a lock when it's https.
+class _SiteHeader extends StatelessWidget {
+  const _SiteHeader({required this.site});
+
+  final SavedSite site;
+
+  @override
+  Widget build(BuildContext context) {
+    final secure = site.uri.scheme == 'https';
+    return Row(
+      children: [
+        SiteAvatar(site: site, size: LbSize.tileMedium),
+        const SizedBox(width: LbSpace.sm),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                site.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: LbType.bodyStrong.copyWith(
+                  fontSize: 17,
+                  color: LbColors.cream,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                children: [
+                  if (secure) ...[
+                    const Icon(
+                      Icons.lock_rounded,
+                      size: 12,
+                      color: LbColors.allowedOnDark,
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Flexible(
+                    child: Text(
+                      site.domain,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LbType.caption.copyWith(
+                        color: LbColors.onDarkMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
   final String text;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 10),
+    return Semantics(
+      header: true,
       child: Text(
-        text.toUpperCase(),
-        style: const TextStyle(
-          color: AppConfig.inactiveColor,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.1,
-        ),
+        text,
+        style: LbType.caption.copyWith(color: LbColors.onDarkMuted),
       ),
     );
   }
 }
 
-class _LinkTile extends StatelessWidget {
-  const _LinkTile({
-    required this.link,
-    required this.selected,
-    required this.onTap,
-    this.autofocus = false,
-  });
-
-  final MenuLink link;
-  final bool selected;
-  final VoidCallback onTap;
-  final bool autofocus;
+/// Four tiles to a row.
+class _ToolGrid extends StatelessWidget {
+  const _ToolGrid({required this.children});
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected
-          ? AppConfig.primaryColor.withValues(alpha: 0.35)
-          : Colors.white.withValues(alpha: 0.05),
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        autofocus: autofocus,
-        focusColor: AppConfig.primaryColor.withValues(alpha: 0.7),
-        onTap: onTap,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(link.icon,
-                color: selected ? Colors.white : AppConfig.accentColor, size: 26),
-            const SizedBox(height: 8),
-            Text(
-              link.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
+    return GridView.count(
+      crossAxisCount: 4,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      mainAxisSpacing: LbSpace.xs,
+      crossAxisSpacing: LbSpace.xs,
+      childAspectRatio: 1.1,
+      children: children,
+    );
+  }
+}
+
+/// Icon over a short label on a Cream-7 % tile; Plum when it's the current
+/// page, Rose ring when focused by keyboard or remote.
+class _ToolTile extends StatefulWidget {
+  const _ToolTile(
+    this.icon,
+    this.label,
+    this.onTap, {
+    this.autofocus = false,
+    this.selected = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool autofocus;
+  final bool selected;
+
+  @override
+  State<_ToolTile> createState() => _ToolTileState();
+}
+
+class _ToolTileState extends State<_ToolTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(LbRadius.lg),
+      side: _focused
+          ? const BorderSide(color: LbColors.rose, width: 2)
+          : BorderSide.none,
+    );
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      label: widget.label,
+      excludeSemantics: true,
+      child: Material(
+        color: widget.selected ? LbColors.plum : LbColors.onDarkFill,
+        shape: shape,
+        child: InkWell(
+          customBorder: shape,
+          autofocus: widget.autofocus,
+          onTap: widget.onTap,
+          onFocusChange: (f) => setState(() => _focused = f),
+          focusColor: Colors.transparent,
+          splashColor: LbColors.onDarkFill,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxs),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(widget.icon, color: LbColors.cream, size: 20),
+                const SizedBox(height: 6),
+                Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LbType.tiny.copyWith(color: LbColors.cream),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -191,32 +323,43 @@ class _LinkTile extends StatelessWidget {
 }
 
 class _ActionRow extends StatelessWidget {
-  const _ActionRow(this.icon, this.label, this.onTap,
-      {this.showDivider = true, this.autofocus = false});
+  const _ActionRow(
+    this.icon,
+    this.label,
+    this.onTap, {
+    this.trailing = Icons.chevron_right_rounded,
+  });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final bool showDivider;
-  final bool autofocus;
+  final IconData trailing;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ListTile(
-          leading: Icon(icon, color: Colors.white70),
-          title: Text(label, style: const TextStyle(color: Colors.white, fontSize: 15)),
-          trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white24),
-          onTap: onTap,
-          autofocus: autofocus,
-          focusColor: AppConfig.primaryColor.withValues(alpha: 0.6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    return SizedBox(
+      height: LbSize.compactRow,
+      child: InkWell(
+        onTap: onTap,
+        focusColor: LbColors.onDarkFillStrong,
+        splashColor: LbColors.onDarkFill,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 14, right: LbSpace.sm),
+          child: Row(
+            children: [
+              Icon(icon, color: LbColors.onDarkSecondary, size: 20),
+              const SizedBox(width: LbSpace.sm),
+              Expanded(
+                child: Text(
+                  label,
+                  style: LbType.body.copyWith(color: LbColors.cream),
+                ),
+              ),
+              Icon(trailing, color: LbColors.onDarkFaint, size: 16),
+            ],
+          ),
         ),
-        if (showDivider)
-          Divider(height: 1, indent: 56, color: Colors.white.withValues(alpha: 0.06)),
-      ],
+      ),
     );
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'config/app_config.dart';
+import 'design/design.dart';
 import 'screens/sites_home.dart';
 import 'utils/app_device.dart';
 import 'utils/link_handler.dart';
@@ -14,6 +15,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await AppDevice.init();
+  _registerFontLicences();
 
   // TVs are always landscape – never lock them to portrait.
   await SystemChrome.setPreferredOrientations(
@@ -22,30 +24,37 @@ Future<void> main() async {
         : DeviceOrientation.values,
   );
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(_overlayStyle);
+  SystemChrome.setSystemUIOverlayStyle(LbTheme.pageOverlay);
 
   runApp(PrimeshowsApp(initialUrl: await _initialDeepLink()));
 }
 
-const SystemUiOverlayStyle _overlayStyle = SystemUiOverlayStyle(
-  statusBarColor: Colors.transparent,
-  statusBarIconBrightness: Brightness.light, // Android
-  statusBarBrightness: Brightness.dark, // iOS
-  systemNavigationBarColor: AppConfig.navBarColor,
-  systemNavigationBarIconBrightness: Brightness.light,
-  systemNavigationBarDividerColor: Colors.transparent,
-);
+/// The bundled fonts are under the SIL Open Font License, which asks that the
+/// licence travels with them: list it in Flutter's licence page.
+void _registerFontLicences() {
+  LicenseRegistry.addLicense(() async* {
+    for (final (family, file) in const [
+      ('Inter', 'assets/fonts/Inter-OFL.txt'),
+      ('Outfit', 'assets/fonts/Outfit-OFL.txt'),
+    ]) {
+      yield LicenseEntryWithLineBreaks([
+        family,
+      ], await rootBundle.loadString(file));
+    }
+  });
+}
 
 /// The primeshows.org link the app was opened with, if any.
 Future<String?> _initialDeepLink() async {
-  final isMobile = !kIsWeb &&
+  final isMobile =
+      !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
   if (!isMobile) return null;
   try {
-    final uri = await AppLinks()
-        .getInitialLink()
-        .timeout(const Duration(seconds: 2));
+    final uri = await AppLinks().getInitialLink().timeout(
+      const Duration(seconds: 2),
+    );
     return uri == null ? null : LinkHandler.deepLinkToUrl(uri);
   } catch (_) {
     return null;
@@ -59,34 +68,13 @@ class PrimeshowsApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: AppConfig.primaryColor,
-      brightness: Brightness.dark,
-    ).copyWith(
-      primary: AppConfig.accentColor,
-      surface: AppConfig.surfaceColor,
-    );
-
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: _overlayStyle,
+      value: LbTheme.pageOverlay,
       child: MaterialApp(
         title: AppConfig.appName,
         debugShowCheckedModeBanner: false,
-        themeMode: ThemeMode.dark,
-        darkTheme: ThemeData(
-          useMaterial3: true,
-          colorScheme: scheme,
-          scaffoldBackgroundColor: AppConfig.backgroundColor,
-          focusColor: AppConfig.primaryColor.withValues(alpha: 0.55),
-          snackBarTheme: const SnackBarThemeData(
-            contentTextStyle: TextStyle(color: Colors.white),
-          ),
-        ),
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: scheme,
-          scaffoldBackgroundColor: AppConfig.backgroundColor,
-        ),
+        themeMode: ThemeMode.light,
+        theme: LbTheme.light(),
         home: SitesHome(initialUrl: initialUrl),
       ),
     );

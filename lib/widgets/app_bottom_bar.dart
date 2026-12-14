@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../config/app_config.dart';
+import '../design/design.dart';
 
 /// Native bottom navigation bar.
 class AppBottomBar extends StatelessWidget {
@@ -23,14 +24,12 @@ class AppBottomBar extends StatelessWidget {
     final bottomInset = MediaQuery.of(context).padding.bottom;
     return Container(
       decoration: const BoxDecoration(
-        color: AppConfig.navBarColor,
-        border: Border(
-          top: BorderSide(color: Color(0x1FFFFFFF), width: 0.5),
-        ),
+        color: LbColors.midnight,
+        border: Border(top: BorderSide(color: LbColors.onDarkFill)),
       ),
       padding: EdgeInsets.only(bottom: bottomInset),
       child: SizedBox(
-        height: 62,
+        height: LbSize.tabBar,
         child: Row(
           children: [
             for (var i = 0; i < tabs.length; i++)
@@ -64,29 +63,31 @@ class _TabItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? Colors.white : AppConfig.inactiveColor;
+    final color = selected ? LbColors.cream : LbColors.onDarkMuted;
     return Semantics(
       button: true,
       selected: selected,
       label: tab.label,
+      excludeSemantics: true,
       child: InkResponse(
         onTap: onTap,
         radius: 36,
+        splashColor: LbColors.onDarkFill,
+        highlightColor: Colors.transparent,
+        focusColor: LbColors.onDarkFillStrong,
         highlightShape: BoxShape.rectangle,
         containedInkWell: true,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
+              duration: LbMotion.base,
+              curve: LbMotion.ease,
               width: selected ? 56 : 40,
               height: 30,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(15),
-                color: selected
-                    ? AppConfig.primaryColor.withValues(alpha: 0.85)
-                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(LbRadius.pill),
+                color: selected ? LbColors.plum : Colors.transparent,
               ),
               child: Icon(
                 selected ? tab.activeIcon : tab.icon,
@@ -100,10 +101,9 @@ class _TabItem extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.fade,
               softWrap: false,
-              style: TextStyle(
+              style: LbType.tiny.copyWith(
                 color: color,
-                fontSize: 11.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               ),
             ),
           ],

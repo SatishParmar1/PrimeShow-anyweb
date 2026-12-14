@@ -1,71 +1,72 @@
 import 'package:flutter/material.dart';
 
 import '../config/app_config.dart';
+import '../design/design.dart';
+import '../models/saved_site.dart';
+import 'site_card.dart';
 
-/// Branded loading overlay shown after the native splash until the first
-/// page is ready. Fades out when [visible] becomes false.
+/// Loading overlay shown over a site until its first page is ready. Fades out
+/// when [visible] becomes false.
+///
+/// Primeshows keeps its own branded splash (the site's dark look); every
+/// other site gets a blush page with its icon and name.
 class SplashOverlay extends StatelessWidget {
-  const SplashOverlay({super.key, required this.visible, this.siteName});
+  const SplashOverlay({super.key, required this.visible, required this.site});
 
   final bool visible;
+  final SavedSite site;
 
-  /// For websites other than Primeshows: shown under a small logo instead of
-  /// the Primeshows splash image.
-  final String? siteName;
+  /// Background of the Primeshows splash image (the site's own colour).
+  static const Color _primeshowsBackground = Color(0xFF00040A);
 
   @override
   Widget build(BuildContext context) {
+    final primeshows = site.isPrimeshows;
     return IgnorePointer(
       ignoring: !visible,
       child: AnimatedOpacity(
         opacity: visible ? 1 : 0,
-        duration: const Duration(milliseconds: 450),
+        duration: LbMotion.slow,
         curve: Curves.easeOut,
         child: Container(
-          color: AppConfig.backgroundColor,
+          color: primeshows ? _primeshowsBackground : LbColors.page,
           alignment: Alignment.center,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (siteName == null)
+              if (primeshows)
                 Image.asset(
                   'assets/icon/splash.png',
                   width: 230,
                   height: 230,
-                  errorBuilder: (_, _, _) => const Text(
+                  semanticLabel: AppConfig.appName,
+                  errorBuilder: (_, _, _) => Text(
                     AppConfig.appName,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 30,
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: LbType.title.copyWith(color: LbColors.cream),
                   ),
                 )
               else ...[
-                Image.asset('assets/icon/logo_mark.png', width: 72, height: 72),
-                const SizedBox(height: 18),
+                SiteAvatar(site: site, size: LbSize.tileLarge, elevated: true),
+                const SizedBox(height: LbSpace.lg),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxl),
                   child: Text(
-                    siteName!,
+                    site.name,
                     textAlign: TextAlign.center,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: LbType.stateTitle,
                   ),
                 ),
               ],
-              const SizedBox(height: 28),
-              const SizedBox(
+              const SizedBox(height: LbSpace.xl + 4),
+              SizedBox(
                 width: 26,
                 height: 26,
                 child: CircularProgressIndicator(
                   strokeWidth: 2.6,
-                  color: AppConfig.accentColor,
+                  color: primeshows ? LbColors.rose : LbColors.mauve,
+                  semanticsLabel: 'Loading ${site.name}',
                 ),
               ),
             ],

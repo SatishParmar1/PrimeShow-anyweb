@@ -30,6 +30,28 @@ flutter:
   assets:
     - assets/icon/splash.png     # loading screen
     - assets/icon/logo_mark.png  # Android TV side menu
+    - assets/fonts/Inter-OFL.txt   # font licences (shown in the licence page)
+    - assets/fonts/Outfit-OFL.txt
+
+  # LinkBank type: Outfit for the logo, titles and numbers; Inter for the rest.
+  # Static weights from Google Fonts (SIL Open Font License 1.1).
+  fonts:
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Outfit-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Outfit-Bold.ttf
+          weight: 700
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
 
 # ---------------------------------------------------------------------------
 # App icon  →  dart run flutter_launcher_icons

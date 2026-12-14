@@ -10,6 +10,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../config/app_config.dart';
+import '../design/design.dart';
 import '../models/saved_site.dart';
 import '../utils/app_device.dart';
 import '../utils/link_handler.dart';
@@ -102,7 +103,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           _TvItem('Reload', Icons.refresh_rounded, TabAction.reload),
         ],
         const _TvItem('More', Icons.grid_view_rounded, TabAction.more),
-        const _TvItem('My websites', Icons.apps_rounded, null),
+        const _TvItem('Lobby', Icons.apps_rounded, null),
       ];
 
   int _tvSelectedIndex() {
@@ -172,8 +173,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (!_isMobile || _isTv || !AppConfig.enablePullToRefresh) return null;
     return PullToRefreshController(
       settings: PullToRefreshSettings(
-        color: AppConfig.accentColor,
-        backgroundColor: AppConfig.surfaceColor,
+        color: LbColors.mauve,
+        backgroundColor: LbColors.card,
       ),
       onRefresh: () async {
         final c = _controller;
@@ -303,9 +304,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       ..showSnackBar(
         SnackBar(
           content: Text(message),
-          behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 2),
-          backgroundColor: AppConfig.surfaceColor,
         ),
       );
   }
@@ -389,6 +388,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     final action = await showMoreSheet(
       context,
       currentPath: _currentPath,
+      site: widget.site,
       links: _isPrimeshows ? AppConfig.menuLinks : const [],
     );
     if (action == null || !mounted) return;
@@ -807,6 +807,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               isOffline: _isOffline,
               retrying: _retrying,
               onRetry: _retry,
+              siteName: widget.site.name,
             ),
           ),
         if (showProgress)
@@ -818,7 +819,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               value: _progress / 100,
               minHeight: 2.5,
               backgroundColor: Colors.transparent,
-              color: AppConfig.accentColor,
+              color: LbColors.mauve,
             ),
           ),
       ],
@@ -827,7 +828,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   Widget _buildPhoneLayout() {
     return Scaffold(
-      backgroundColor: AppConfig.backgroundColor,
+      backgroundColor: LbColors.midnight,
       body: SafeArea(
         top: !_isFullscreen,
         bottom: false,
@@ -842,7 +843,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   Widget _buildTvLayout() {
     final selected = _tvSelectedIndex();
     return Scaffold(
-      backgroundColor: AppConfig.backgroundColor,
+      backgroundColor: LbColors.midnight,
       body: Row(
         children: [
           // Hidden (not removed) during fullscreen video so the WebView
@@ -850,6 +851,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           Visibility(
             visible: !_isFullscreen,
             child: TvNavRail(
+              site: widget.site,
               entries: [for (final t in _tvItems) TvRailEntry(t.label, t.icon)],
               focusNodes: _railNodes,
               selectedIndex: selected,
@@ -872,21 +874,25 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _handleBack();
-      },
-      child: Stack(
-        children: [
-          _isTv ? _buildTvLayout() : _buildPhoneLayout(),
-          Positioned.fill(
-            child: SplashOverlay(
-              visible: _showSplash,
-              siteName: _isPrimeshows ? null : widget.site.name,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      // The shell around a website is Midnight: light system bar icons.
+      value: LbTheme.shellOverlay,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) _handleBack();
+        },
+        child: Stack(
+          children: [
+            _isTv ? _buildTvLayout() : _buildPhoneLayout(),
+            Positioned.fill(
+              child: SplashOverlay(
+                visible: _showSplash,
+                site: widget.site,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

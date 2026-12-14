@@ -1,76 +1,101 @@
 import 'package:flutter/material.dart';
 
-import '../config/app_config.dart';
+import '../design/design.dart';
 import '../models/saved_site.dart';
 
-/// Round site icon: the site's favicon, or a coloured letter if it has none.
+/// The square icon of a saved site.
 class SiteAvatar extends StatelessWidget {
-  const SiteAvatar({super.key, required this.site, this.size = 52});
+  const SiteAvatar({
+    super.key,
+    required this.site,
+    this.size = LbSize.tileSmall,
+    this.elevated = false,
+  });
 
   final SavedSite site;
   final double size;
+  final bool elevated;
 
-  static const List<Color> _palette = [
-    Color(0xFF1657A6), Color(0xFF7B4DFF), Color(0xFF0E9F8E), Color(0xFFD9488F),
-    Color(0xFFE07A1F), Color(0xFF3F8CFF), Color(0xFF8E44AD), Color(0xFF16A34A),
-  ];
+  @override
+  Widget build(BuildContext context) => LbSiteTile(
+    name: site.name,
+    domain: site.domain,
+    isPrimeshows: site.isPrimeshows,
+    size: size,
+    elevated: elevated,
+  );
+}
+
+/// `https://example.com/path/` → `example.com/path`.
+String displayUrl(String url) {
+  var s = url.replaceFirst(RegExp(r'^https?://'), '');
+  if (s.endsWith('/')) s = s.substring(0, s.length - 1);
+  return s;
+}
+
+/// The ⋮ button with Update and Delete.
+class _SiteMenuButton extends StatelessWidget {
+  const _SiteMenuButton({
+    required this.site,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final SavedSite site;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final letter = site.name.trim().isNotEmpty
-        ? site.name.trim()[0].toUpperCase()
-        : (site.domain.isNotEmpty ? site.domain[0].toUpperCase() : '?');
-    final color = _palette[site.domain.hashCode.abs() % _palette.length];
-
-    final fallback = Container(
-      color: color,
-      alignment: Alignment.center,
-      child: Text(
-        letter,
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: size * 0.44,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    );
-
-    final Widget content = site.isPrimeshows
-        ? Container(
-            color: AppConfig.backgroundColor,
-            child: Image.asset('assets/icon/logo_mark.png', fit: BoxFit.contain),
-          )
-        : Stack(
-            fit: StackFit.expand,
+    return PopupMenuButton<String>(
+      tooltip: 'Options for ${site.name}',
+      position: PopupMenuPosition.under,
+      onSelected: (value) {
+        if (value == 'edit') onEdit();
+        if (value == 'delete') onDelete();
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: 'edit',
+          child: Row(
             children: [
-              // Letter shows until (or instead of) the favicon.
-              fallback,
-              Image.network(
-                '${site.origin}/favicon.ico',
-                fit: BoxFit.contain,
-                frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
-                    frame == null && !wasSynchronouslyLoaded
-                        ? const SizedBox.shrink()
-                        : Container(
-                            color: Colors.white,
-                            padding: EdgeInsets.all(size * 0.16),
-                            child: child,
-                          ),
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              const Icon(Icons.edit_outlined, color: LbColors.text, size: 20),
+              const SizedBox(width: LbSpace.sm),
+              Text('Update', style: LbType.body),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              const Icon(
+                Icons.delete_outline_rounded,
+                color: LbColors.danger,
+                size: 20,
+              ),
+              const SizedBox(width: LbSpace.sm),
+              Text(
+                'Delete',
+                style: LbType.body.copyWith(color: LbColors.danger),
               ),
             ],
-          );
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size * 0.28),
-      child: SizedBox(width: size, height: size, child: content),
+          ),
+        ),
+      ],
+      child: const SizedBox(
+        width: LbSize.touch,
+        height: LbSize.touch,
+        child: Icon(Icons.more_vert_rounded, color: LbColors.textMuted),
+      ),
     );
   }
 }
 
-/// A saved website. Tap/OK opens it; the ⋮ button opens Edit / Delete.
-class SiteCard extends StatefulWidget {
-  const SiteCard({
+/// A saved website as a row in the Lobby's white card: icon, name, address
+/// and a ⋮ menu. Tap opens the site.
+class SiteRow extends StatelessWidget {
+  const SiteRow({
     super.key,
     required this.site,
     required this.onOpen,
@@ -86,46 +111,25 @@ class SiteCard extends StatefulWidget {
   final bool autofocus;
 
   @override
-  State<SiteCard> createState() => _SiteCardState();
-}
-
-class _SiteCardState extends State<SiteCard> {
-  bool _focused = false;
-
-  @override
   Widget build(BuildContext context) {
-    final site = widget.site;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        color: AppConfig.surfaceColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: _focused ? AppConfig.accentColor : Colors.white.withValues(alpha: 0.07),
-          width: _focused ? 2.5 : 1,
-        ),
-        boxShadow: _focused
-            ? [BoxShadow(color: AppConfig.accentColor.withValues(alpha: 0.4), blurRadius: 18)]
-            : null,
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Row(
-          children: [
-            // Open area
-            Expanded(
+    return SizedBox(
+      height: LbSize.row,
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              button: true,
+              label: 'Open ${site.name}, ${site.domain}',
+              excludeSemantics: true,
               child: InkWell(
-                autofocus: widget.autofocus,
-                onTap: widget.onOpen,
-                onFocusChange: (f) => setState(() => _focused = f),
-                focusColor: Colors.transparent,
-                borderRadius: const BorderRadius.horizontal(left: Radius.circular(18)),
+                autofocus: autofocus,
+                onTap: onOpen,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+                  padding: const EdgeInsets.only(left: 14),
                   child: Row(
                     children: [
                       SiteAvatar(site: site),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: LbSpace.sm),
                       Expanded(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -135,21 +139,14 @@ class _SiteCardState extends State<SiteCard> {
                               site.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w700,
-                              ),
+                              style: LbType.bodyMedium,
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 2),
                             Text(
-                              _displayUrl(site.url),
+                              displayUrl(site.url),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: AppConfig.inactiveColor,
-                                fontSize: 13,
-                              ),
+                              style: LbType.caption,
                             ),
                           ],
                         ),
@@ -159,64 +156,119 @@ class _SiteCardState extends State<SiteCard> {
                 ),
               ),
             ),
-            // ⋮ menu (top-right)
-            Align(
-              alignment: Alignment.topRight,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 4, right: 4),
-                child: PopupMenuButton<String>(
-                  tooltip: 'Options',
-                  color: const Color(0xFF151B27),
-                  position: PopupMenuPosition.under,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  onSelected: (value) {
-                    if (value == 'edit') widget.onEdit();
-                    if (value == 'delete') widget.onDelete();
-                  },
-                  itemBuilder: (context) => const [
-                    PopupMenuItem(
-                      value: 'edit',
-                      child: Row(
-                        children: [
-                          Icon(Icons.edit_outlined, color: Colors.white70, size: 20),
-                          SizedBox(width: 12),
-                          Text('Update', style: TextStyle(color: Colors.white)),
-                        ],
-                      ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: LbSpace.xxs),
+            child: _SiteMenuButton(
+              site: site,
+              onEdit: onEdit,
+              onDelete: onDelete,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A saved website as a TV tile: white card, big icon, name and address.
+/// OK opens it; the menu key (or long-press OK) opens Update / Delete.
+class SiteTvTile extends StatefulWidget {
+  const SiteTvTile({
+    super.key,
+    required this.site,
+    required this.onOpen,
+    required this.onEdit,
+    required this.onDelete,
+    this.autofocus = false,
+  });
+
+  final SavedSite site;
+  final VoidCallback onOpen;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+  final bool autofocus;
+
+  @override
+  State<SiteTvTile> createState() => _SiteTvTileState();
+}
+
+class _SiteTvTileState extends State<SiteTvTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final site = widget.site;
+    return LbFocusFrame(
+      focused: _focused,
+      radius: LbRadius.xxl,
+      child: Material(
+        color: LbColors.card,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LbRadius.xxl),
+          side: BorderSide(
+            color: _focused ? Colors.transparent : LbColors.tileOutline,
+          ),
+        ),
+        child: InkWell(
+          autofocus: widget.autofocus,
+          onTap: widget.onOpen,
+          onLongPress: widget.onEdit,
+          onFocusChange: (f) => setState(() => _focused = f),
+          focusColor: Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.all(LbSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SiteAvatar(site: site, size: LbSize.tileMedium),
+                    const Spacer(),
+                    // Reachable with the remote: Right from the tile.
+                    _SiteMenuButton(
+                      site: site,
+                      onEdit: widget.onEdit,
+                      onDelete: widget.onDelete,
                     ),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: Row(
-                        children: [
-                          Icon(Icons.delete_outline_rounded,
-                              color: Color(0xFFFF6B6B), size: 20),
-                          SizedBox(width: 12),
-                          Text('Delete', style: TextStyle(color: Color(0xFFFF6B6B))),
-                        ],
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      site.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LbType.bodyStrong,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      displayUrl(site.url),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LbType.caption.copyWith(
+                        color: _focused
+                            ? LbColors.textSecondary
+                            : LbColors.textMuted,
                       ),
                     ),
                   ],
-                  child: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: Icon(Icons.more_vert_rounded, color: Colors.white70),
-                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
-
-  static String _displayUrl(String url) {
-    var s = url.replaceFirst(RegExp(r'^https?://'), '');
-    if (s.endsWith('/')) s = s.substring(0, s.length - 1);
-    return s;
-  }
 }
 
-/// "Add website" tile (used on TV, where there's no floating button).
+/// "Add a link" tile on TV (no floating button there): Midnight card with a
+/// Violet plus.
 class AddSiteCard extends StatefulWidget {
   const AddSiteCard({super.key, required this.onTap, this.autofocus = false});
 
@@ -232,40 +284,47 @@ class _AddSiteCardState extends State<AddSiteCard> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        color: _focused
-            ? AppConfig.primaryColor.withValues(alpha: 0.35)
-            : Colors.white.withValues(alpha: 0.03),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: _focused ? AppConfig.accentColor : Colors.white.withValues(alpha: 0.18),
-          width: _focused ? 2.5 : 1.2,
-        ),
-      ),
+    return LbFocusFrame(
+      focused: _focused,
+      radius: LbRadius.xxl,
       child: Material(
-        type: MaterialType.transparency,
+        color: LbColors.midnight,
+        borderRadius: BorderRadius.circular(LbRadius.xxl),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           autofocus: widget.autofocus,
           onTap: widget.onTap,
           onFocusChange: (f) => setState(() => _focused = f),
           focusColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
-          child: const Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.add_circle_outline_rounded, color: AppConfig.accentColor, size: 28),
-              SizedBox(width: 12),
-              Text(
-                'Add website',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w700,
+          child: Padding(
+            padding: const EdgeInsets.all(LbSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  width: LbSize.tileMedium,
+                  height: LbSize.tileMedium,
+                  decoration: BoxDecoration(
+                    color: LbColors.violet,
+                    borderRadius: BorderRadius.circular(
+                      LbRadius.tile(LbSize.tileMedium),
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.add_rounded,
+                    color: LbColors.cream,
+                    size: 26,
+                  ),
                 ),
-              ),
-            ],
+                Text(
+                  'Add link',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LbType.section.copyWith(color: LbColors.cream),
+                ),
+              ],
+            ),
           ),
         ),
       ),

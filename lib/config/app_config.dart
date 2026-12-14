@@ -139,13 +139,9 @@ class AppConfig {
   /// timeout at the latest.
   static const Duration splashTimeout = Duration(seconds: 10);
 
-  // ---- Colours (taken from primeshows.org) ---------------------------------
-  static const Color backgroundColor = Color(0xFF00040A);
-  static const Color surfaceColor = Color(0xFF0A1019);
-  static const Color navBarColor = Color(0xFF080D15);
-  static const Color primaryColor = Color(0xFF1657A6);
-  static const Color accentColor = Color(0xFF4C9BFF);
-  static const Color inactiveColor = Color(0xFF8A93A6);
+  // ---- Colours -------------------------------------------------------------
+  // The app's colours, type and spacing live in lib/design/ (LinkBank design
+  // language). Only the focus colour injected into websites stays here.
 
   // ---- Bottom navigation ---------------------------------------------------
   static const List<AppTab> tabs = [

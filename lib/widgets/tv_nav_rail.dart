@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../config/app_config.dart';
+import '../design/design.dart';
+import '../models/saved_site.dart';
+import 'site_card.dart';
 
 /// One entry of the TV side menu.
 class TvRailEntry {
@@ -10,19 +12,23 @@ class TvRailEntry {
   final IconData icon;
 }
 
-/// Android TV side menu (Google TV style). Collapsed to icons while you
-/// browse; expands with labels when the remote moves focus into it.
+/// Android TV side menu: a blush panel beside the website. Collapsed to icons
+/// while you browse; expands with labels when the remote moves focus into it.
 ///
 /// Up / Down move between items, OK opens one, Right goes back to the page.
 class TvNavRail extends StatefulWidget {
   const TvNavRail({
     super.key,
+    required this.site,
     required this.entries,
     required this.focusNodes,
     required this.selectedIndex,
     required this.onSelect,
     required this.onExit,
   });
+
+  /// The open site, shown at the top of the menu.
+  final SavedSite site;
 
   final List<TvRailEntry> entries;
 
@@ -50,7 +56,8 @@ class _TvNavRailState extends State<TvNavRail> {
     final isDown = event is KeyDownEvent || event is KeyRepeatEvent;
     final count = widget.focusNodes.length;
 
-    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp) {
       if (isDown) {
         final current = _focusedIndex < 0 ? 0 : _focusedIndex;
         final next = key == LogicalKeyboardKey.arrowDown
@@ -87,31 +94,30 @@ class _TvNavRailState extends State<TvNavRail> {
       onKeyEvent: _onKey,
       onFocusChange: (hasFocus) => setState(() => _expanded = hasFocus),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        width: _expanded ? 240 : 92,
+        duration: LbMotion.base,
+        curve: LbMotion.ease,
+        width: _expanded
+            ? LbSize.tvRailWidthExpanded
+            : LbSize.tvRailWidthCollapsed,
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              AppConfig.navBarColor,
-              AppConfig.navBarColor.withValues(alpha: _expanded ? 0.98 : 0.92),
-            ],
-          ),
-          border: const Border(
-            right: BorderSide(color: Color(0x1FFFFFFF), width: 0.5),
-          ),
+          color: LbColors.page,
+          border: const Border(right: BorderSide(color: LbColors.rule)),
+          boxShadow: _expanded ? LbShadow.shell : null,
         ),
         child: SafeArea(
           right: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: 24),
-              _RailLogo(expanded: _expanded),
-              const SizedBox(height: 20),
+              const SizedBox(height: LbSpace.xl),
+              _RailLogo(site: widget.site, expanded: _expanded),
+              const SizedBox(height: LbSpace.lg),
               Expanded(
                 child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
                   itemCount: widget.entries.length,
                   itemBuilder: (context, i) => _RailItem(
                     entry: widget.entries[i],
@@ -131,36 +137,62 @@ class _TvNavRailState extends State<TvNavRail> {
 }
 
 class _RailLogo extends StatelessWidget {
-  const _RailLogo({required this.expanded});
+  const _RailLogo({required this.site, required this.expanded});
+  final SavedSite site;
   final bool expanded;
 
   @override
   Widget build(BuildContext context) {
+    final secure = site.uri.scheme == 'https';
     return SizedBox(
-      height: 52,
+      height: LbSize.tileMedium + LbSpace.xs,
       child: ClipRect(
         child: OverflowBox(
           alignment: Alignment.centerLeft,
           minWidth: 0,
-          maxWidth: 240,
+          maxWidth: LbSize.tvRailWidthExpanded,
           child: Padding(
-            padding: const EdgeInsets.only(left: 20),
+            padding: const EdgeInsets.only(left: LbSpace.xl),
             child: Row(
               children: [
-                Image.asset('assets/icon/logo_mark.png', width: 52, height: 52),
-                const SizedBox(width: 10),
-                AnimatedOpacity(
-                  opacity: expanded ? 1 : 0,
-                  duration: const Duration(milliseconds: 180),
-                  child: const Text(
-                    AppConfig.appName,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
+                SiteAvatar(site: site, size: LbSize.tileMedium),
+                const SizedBox(width: LbSpace.sm),
+                Expanded(
+                  child: AnimatedOpacity(
+                    opacity: expanded ? 1 : 0,
+                    duration: LbMotion.focus,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          site.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: LbType.bodyStrong,
+                        ),
+                        if (secure)
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.lock_rounded,
+                                size: 11,
+                                color: LbColors.allowed,
+                              ),
+                              const SizedBox(width: LbSpace.xxs),
+                              Text(
+                                'Secure',
+                                style: LbType.caption.copyWith(
+                                  color: LbColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
                     ),
                   ),
                 ),
+                const SizedBox(width: LbSpace.sm),
               ],
             ),
           ),
@@ -194,74 +226,77 @@ class _RailItemState extends State<_RailItem> {
 
   @override
   Widget build(BuildContext context) {
-    final iconColor = _focused
-        ? Colors.white
+    // Focused: Violet with Cream (the remote's cursor). Selected (current
+    // page, not focused): white card with Violet. Otherwise plain text.
+    final Color fg = _focused
+        ? LbColors.cream
         : widget.selected
-            ? AppConfig.accentColor
-            : AppConfig.inactiveColor;
+        ? LbColors.violet
+        : LbColors.text;
+    final Color bg = _focused
+        ? LbColors.violet
+        : widget.selected
+        ? LbColors.card
+        : Colors.transparent;
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: InkWell(
-        focusNode: widget.focusNode,
-        onTap: widget.onTap,
-        onFocusChange: (f) => setState(() => _focused = f),
-        borderRadius: BorderRadius.circular(16),
-        focusColor: Colors.transparent,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          height: 56,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            color: _focused
-                ? AppConfig.primaryColor
-                : widget.selected
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.transparent,
-            border: Border.all(
-              color: _focused ? AppConfig.accentColor : Colors.transparent,
-              width: 2,
-            ),
-            boxShadow: _focused
-                ? [
-                    BoxShadow(
-                      color: AppConfig.accentColor.withValues(alpha: 0.45),
-                      blurRadius: 18,
-                    ),
-                  ]
-                : null,
-          ),
-          child: ClipRect(
-            child: OverflowBox(
-              alignment: Alignment.centerLeft,
-              minWidth: 0,
-              maxWidth: 212,
-              child: Row(
-                children: [
-                  const SizedBox(width: 18),
-                  Icon(widget.entry.icon, color: iconColor, size: 26),
-                  const SizedBox(width: 18),
-                  Expanded(
-                    child: AnimatedOpacity(
-                      opacity: widget.expanded ? 1 : 0,
-                      duration: const Duration(milliseconds: 160),
-                      child: Text(
-                        widget.entry.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: _focused || widget.selected
-                              ? Colors.white
-                              : AppConfig.inactiveColor,
-                          fontSize: 17,
-                          fontWeight: widget.selected || _focused
-                              ? FontWeight.w700
-                              : FontWeight.w500,
+    // The label fades out when the rail is collapsed; screen readers still
+    // get it here.
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      label: widget.entry.label,
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: LbSpace.xxs),
+        child: AnimatedScale(
+          scale: _focused && !reduceMotion ? 1.03 : 1,
+          duration: LbMotion.focus,
+          curve: LbMotion.ease,
+          child: InkWell(
+            focusNode: widget.focusNode,
+            onTap: widget.onTap,
+            onFocusChange: (f) => setState(() => _focused = f),
+            borderRadius: BorderRadius.circular(LbRadius.xl),
+            focusColor: Colors.transparent,
+            child: AnimatedContainer(
+              duration: LbMotion.focus,
+              height: 52,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(LbRadius.xl),
+                color: bg,
+              ),
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: 0,
+                  maxWidth: LbSize.tvRailWidthExpanded - 28,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 18),
+                      Icon(widget.entry.icon, color: fg, size: 26),
+                      const SizedBox(width: 18),
+                      Expanded(
+                        child: AnimatedOpacity(
+                          opacity: widget.expanded ? 1 : 0,
+                          duration: LbMotion.focus,
+                          child: Text(
+                            widget.entry.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: LbType.bodyMedium.copyWith(
+                              color: fg,
+                              fontSize: 16,
+                              fontWeight: widget.selected || _focused
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

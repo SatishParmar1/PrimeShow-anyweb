@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../config/app_config.dart';
+import '../design/design.dart';
 import '../models/saved_site.dart';
 import '../services/site_store.dart';
 import '../utils/app_device.dart';
@@ -14,8 +14,8 @@ import '../widgets/site_card.dart';
 import '../widgets/site_dialogs.dart';
 import 'web_shell.dart';
 
-/// Start screen: the user's saved websites (stored on the device).
-/// Tap a card to open it; ⋮ → Update / Delete; "Add website" to add one.
+/// The Lobby: the user's saved websites (stored on the device).
+/// Tap a row to open it; ⋮ → Update / Delete; "Add link" to add one.
 class SitesHome extends StatefulWidget {
   const SitesHome({super.key, this.initialUrl});
 
@@ -28,9 +28,11 @@ class SitesHome extends StatefulWidget {
 
 class _SitesHomeState extends State<SitesHome> {
   final SiteStore _store = SiteStore();
+  final TextEditingController _search = TextEditingController();
   StreamSubscription<Uri>? _linkSub;
   bool _skipInitialLink = false;
   DateTime? _lastBackPress;
+  String _query = '';
 
   bool get _isTv => AppDevice.isTv;
 
@@ -52,6 +54,7 @@ class _SitesHomeState extends State<SitesHome> {
   @override
   void dispose() {
     _linkSub?.cancel();
+    _search.dispose();
     _store.dispose();
     super.dispose();
   }
@@ -61,25 +64,23 @@ class _SitesHomeState extends State<SitesHome> {
   // ---------------------------------------------------------------------------
 
   void _listenForDeepLinks() {
-    final isMobile = !kIsWeb &&
+    final isMobile =
+        !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS);
     if (!isMobile) return;
     try {
-      _linkSub = AppLinks().uriLinkStream.listen(
-        (uri) {
-          final url = LinkHandler.deepLinkToUrl(uri);
-          if (url == null) return;
-          // app_links may re-emit the link the app was started with.
-          if (_skipInitialLink && url == widget.initialUrl) {
-            _skipInitialLink = false;
-            return;
-          }
+      _linkSub = AppLinks().uriLinkStream.listen((uri) {
+        final url = LinkHandler.deepLinkToUrl(uri);
+        if (url == null) return;
+        // app_links may re-emit the link the app was started with.
+        if (_skipInitialLink && url == widget.initialUrl) {
           _skipInitialLink = false;
-          _openUrl(url);
-        },
-        onError: (Object e) => debugPrint('Deep link error: $e'),
-      );
+          return;
+        }
+        _skipInitialLink = false;
+        _openUrl(url);
+      }, onError: (Object e) => debugPrint('Deep link error: $e'));
     } catch (e) {
       debugPrint('Deep links unavailable: $e');
     }
@@ -106,16 +107,17 @@ class _SitesHomeState extends State<SitesHome> {
     );
     // Back on this screen: restore its look (a site may have gone fullscreen).
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(LbTheme.pageOverlay);
   }
 
   Future<void> _add() async {
     final saved = await showSiteEditor(context, store: _store);
-    if (saved) _snack('Website added');
+    if (saved) _snack('Link added');
   }
 
   Future<void> _edit(SavedSite site) async {
     final saved = await showSiteEditor(context, store: _store, existing: site);
-    if (saved) _snack('Website updated');
+    if (saved) _snack('Link updated');
   }
 
   Future<void> _delete(SavedSite site) async {
@@ -130,16 +132,16 @@ class _SitesHomeState extends State<SitesHome> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-          backgroundColor: AppConfig.surfaceColor,
-        ),
+        SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
       );
   }
 
   void _onBack() {
+    if (_query.isNotEmpty) {
+      _search.clear();
+      setState(() => _query = '');
+      return;
+    }
     final now = DateTime.now();
     if (_lastBackPress == null ||
         now.difference(_lastBackPress!) > const Duration(seconds: 2)) {
@@ -150,111 +152,139 @@ class _SitesHomeState extends State<SitesHome> {
     SystemNavigator.pop();
   }
 
+  List<SavedSite> _filtered(List<SavedSite> sites) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return sites;
+    return [
+      for (final s in sites)
+        if (s.name.toLowerCase().contains(q) || s.url.toLowerCase().contains(q))
+          s,
+    ];
+  }
+
   // ---------------------------------------------------------------------------
   // UI
   // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
+    final pad = _isTv ? LbSpace.tvPage : LbSpace.page;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _onBack();
       },
       child: Scaffold(
-        backgroundColor: AppConfig.backgroundColor,
         appBar: AppBar(
-          backgroundColor: AppConfig.backgroundColor,
-          surfaceTintColor: Colors.transparent,
-          toolbarHeight: _isTv ? 84 : 64,
-          titleSpacing: _isTv ? 40 : 16,
-          title: Row(
-            children: [
-              Image.asset('assets/icon/logo_mark.png', width: 38, height: 38),
-              const SizedBox(width: 10),
-              const Text(
-                AppConfig.appName,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 22,
-                ),
-              ),
-            ],
-          ),
+          toolbarHeight: _isTv ? 84 : 52,
+          titleSpacing: pad,
+          title: LbWordmark(fontSize: _isTv ? 26 : 22, showSymbol: _isTv),
         ),
         floatingActionButton: _isTv
             ? null
-            : FloatingActionButton.extended(
-                onPressed: _add,
-                backgroundColor: AppConfig.primaryColor,
-                foregroundColor: Colors.white,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Add website'),
+            : DecoratedBox(
+                decoration: const BoxDecoration(
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(LbRadius.pill),
+                  ),
+                  boxShadow: LbShadow.fab,
+                ),
+                child: FloatingActionButton.extended(
+                  onPressed: _add,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add link'),
+                ),
               ),
         body: ListenableBuilder(
           listenable: _store,
           builder: (context, _) {
             if (!_store.isLoaded) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppConfig.accentColor),
-              );
+              return const Center(child: CircularProgressIndicator());
             }
             final sites = _store.sites;
             if (sites.isEmpty) return _buildEmpty();
-            return _buildGrid(sites);
+            return _isTv ? _buildTvGrid(sites, pad) : _buildList(sites, pad);
           },
         ),
       ),
     );
   }
 
-  Widget _buildGrid(List<SavedSite> sites) {
-    final pad = _isTv ? 40.0 : 16.0;
-    // TV gets an "Add website" tile at the end (no floating button there).
-    final count = sites.length + (_isTv ? 1 : 0);
-    return CustomScrollView(
-      slivers: [
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(pad, 8, pad, 12),
-          sliver: SliverToBoxAdapter(
-            child: Text(
-              'My websites · ${sites.length}',
-              style: const TextStyle(
-                color: AppConfig.inactiveColor,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
+  Widget _buildList(List<SavedSite> sites, double pad) {
+    final shown = _filtered(sites);
+    return ListView(
+      padding: EdgeInsets.fromLTRB(pad, LbSpace.xxs, pad, 112),
+      children: [
+        _SearchField(
+          controller: _search,
+          hint:
+              'Search ${sites.length} ${sites.length == 1 ? 'link' : 'links'}',
+          onChanged: (v) => setState(() => _query = v),
         ),
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(pad, 0, pad, _isTv ? 40 : 96),
-          sliver: SliverGrid(
-            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: _isTv ? 440 : 560,
-              mainAxisExtent: 84,
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
+        const SizedBox(height: LbSpace.section),
+        const LbSectionHeader(title: 'Your links'),
+        const SizedBox(height: LbSpace.sm),
+        if (shown.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: LbSpace.lg),
+            child: Text(
+              'No links match "${_query.trim()}".',
+              textAlign: TextAlign.center,
+              style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
-            delegate: SliverChildBuilderDelegate(
-              (context, i) {
-                if (i >= sites.length) {
-                  return AddSiteCard(onTap: _add);
-                }
-                final site = sites[i];
-                return SiteCard(
+          )
+        else
+          LbGroup(
+            children: [
+              for (final site in shown)
+                SiteRow(
                   key: ValueKey(site.id),
                   site: site,
-                  autofocus: _isTv && i == 0,
                   onOpen: () => _openSite(site),
                   onEdit: () => _edit(site),
                   onDelete: () => _delete(site),
-                );
-              },
-              childCount: count,
+                ),
+            ],
+          ),
+        const SizedBox(height: LbSpace.sm),
+        const _StorageNote(),
+      ],
+    );
+  }
+
+  Widget _buildTvGrid(List<SavedSite> sites, double pad) {
+    // TV gets an "Add a link" tile at the end (no floating button there).
+    final count = sites.length + 1;
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(pad, LbSpace.xs, pad, LbSpace.md),
+          sliver: const SliverToBoxAdapter(
+            child: LbSectionHeader(title: 'Your links'),
+          ),
+        ),
+        SliverPadding(
+          // Room around the tiles for the focus ring and scale.
+          padding: EdgeInsets.fromLTRB(pad, LbSpace.xs, pad, LbSpace.tvPage),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 200,
+              mainAxisExtent: 120,
+              mainAxisSpacing: LbSpace.md,
+              crossAxisSpacing: LbSpace.md,
             ),
+            delegate: SliverChildBuilderDelegate((context, i) {
+              if (i >= sites.length) return AddSiteCard(onTap: _add);
+              final site = sites[i];
+              return SiteTvTile(
+                key: ValueKey(site.id),
+                site: site,
+                autofocus: i == 0,
+                onOpen: () => _openSite(site),
+                onEdit: () => _edit(site),
+                onDelete: () => _delete(site),
+              );
+            }, childCount: count),
           ),
         ),
       ],
@@ -263,49 +293,96 @@ class _SitesHomeState extends State<SitesHome> {
 
   Widget _buildEmpty() {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(LbSpace.xxl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 96,
-              height: 96,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppConfig.primaryColor.withValues(alpha: 0.15),
-              ),
-              child: const Icon(Icons.language_rounded,
-                  size: 46, color: AppConfig.accentColor),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'No websites yet',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'Add a website to open it here like an app.',
+            const LbStateIcon(icon: Icons.link_rounded),
+            const SizedBox(height: LbSpace.xl),
+            Text('No links yet', style: LbType.stateTitle),
+            const SizedBox(height: LbSpace.xs),
+            Text(
+              'Add a link to open its website here like an app.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: AppConfig.inactiveColor, fontSize: 15),
+              style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: LbSpace.xl),
             FilledButton.icon(
               autofocus: true,
               onPressed: _add,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppConfig.primaryColor,
-                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-              ),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('Add website'),
+              label: const Text('Add link'),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// White rounded search field at the top of the Lobby.
+class _SearchField extends StatelessWidget {
+  const _SearchField({
+    required this.controller,
+    required this.hint,
+    required this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: LbSize.search,
+      child: TextField(
+        controller: controller,
+        onChanged: onChanged,
+        textInputAction: TextInputAction.search,
+        style: LbType.input,
+        decoration: InputDecoration(
+          hintText: hint,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          prefixIcon: const Icon(Icons.search_rounded, size: 20),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(LbRadius.lg),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(LbRadius.lg),
+            borderSide: BorderSide.none,
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(LbRadius.lg),
+            borderSide: const BorderSide(color: LbColors.mauve, width: 1.5),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "Saved on this device." under the list.
+class _StorageNote extends StatelessWidget {
+  const _StorageNote();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: LbSpace.xxs),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.lock_outline_rounded,
+            size: 14,
+            color: LbColors.textMuted,
+          ),
+          const SizedBox(width: 6),
+          Expanded(child: Text('Saved on this device.', style: LbType.caption)),
+        ],
       ),
     );
   }
