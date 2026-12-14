@@ -7,11 +7,18 @@ import 'package:flutter/services.dart';
 
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../services/first_run.dart';
+import '../services/privacy_store.dart';
+import '../services/site_data.dart';
+import '../services/site_icons.dart';
 import '../services/site_store.dart';
+import '../services/tour_runner.dart';
 import '../utils/app_device.dart';
 import '../utils/link_handler.dart';
+import '../utils/when.dart';
 import '../widgets/site_card.dart';
 import '../widgets/site_dialogs.dart';
+import 'privacy_screen.dart';
 import 'web_shell.dart';
 
 /// The Lobby: the user's saved websites (stored on the device).
@@ -26,37 +33,135 @@ class SitesHome extends StatefulWidget {
   State<SitesHome> createState() => _SitesHomeState();
 }
 
-class _SitesHomeState extends State<SitesHome> {
-  final SiteStore _store = SiteStore();
+class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
+  final SiteStore _store = SiteStore.instance;
   final TextEditingController _search = TextEditingController();
   StreamSubscription<Uri>? _linkSub;
   bool _skipInitialLink = false;
   DateTime? _lastBackPress;
   String _query = '';
 
+  /// The folder chip chosen; null is "All".
+  String? _folder;
+
+  // Showcase tour: one for the empty Lobby, one once it has links.
+  static const String _tourScope = 'lobby';
+  final TourRunner _tour = TourRunner(_tourScope);
+  final GlobalKey _tourAdd = GlobalKey(debugLabel: 'tour add');
+  final GlobalKey _tourSearch = GlobalKey(debugLabel: 'tour search');
+  final GlobalKey _tourFirst = GlobalKey(debugLabel: 'tour first link');
+  final GlobalKey _tourAddMore = GlobalKey(debugLabel: 'tour add more');
+
   bool get _isTv => AppDevice.isTv;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _skipInitialLink = widget.initialUrl != null;
     _start();
+  }
+
+  /// "Delete cookies when the app closes".
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached &&
+        PrivacyStore.instance.clearCookiesOnClose) {
+      SiteData.clearAll();
+    }
   }
 
   Future<void> _start() async {
     await _store.load();
     if (!mounted) return;
+    // Private sessions left open when the app last closed.
+    for (final s in _store.sites) {
+      if (!PrivacyStore.instance.settingsFor(s).keepSignedIn) {
+        unawaited(SiteData.clearSite(s));
+      }
+    }
+    _fetchLogos();
+    _store.addListener(_fetchLogos);
     final initial = widget.initialUrl;
-    if (initial != null) _openUrl(initial);
+    if (initial != null) {
+      _openUrl(initial);
+    } else {
+      _maybeTour();
+    }
     _listenForDeepLinks();
+  }
+
+  /// Reads the logo of each link that doesn't have one yet (new links, and
+  /// links whose address changed).
+  void _fetchLogos() {
+    for (final site in _store.sites) {
+      SiteIcons.instance.ensure(site);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _store.removeListener(_fetchLogos);
+    _tour.dispose();
     _linkSub?.cancel();
     _search.dispose();
-    _store.dispose();
     super.dispose();
+  }
+
+  /// Shows the tour that fits the Lobby right now, if it hasn't been seen.
+  void _maybeTour() {
+    if (!mounted || !_store.isLoaded) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (_store.sites.isEmpty) {
+      _tour.start(FirstRun.lobbyEmptyTour, [_tourAdd]);
+    } else if (_query.isEmpty) {
+      _tour.start(
+        FirstRun.lobbyTour,
+        _isTv
+            ? [_tourFirst, _tourAddMore]
+            : [_tourSearch, _tourFirst, _tourAddMore],
+      );
+    }
+  }
+
+  /// The first link of the list or grid is a step of the tour.
+  Widget _withFirstLinkTour(
+    int index, {
+    required int total,
+    required String body,
+    required Widget child,
+  }) {
+    if (index != 0) return child;
+    return _tourStep(
+      key: _tourFirst,
+      step: total == 3 ? 2 : 1,
+      total: total,
+      title: 'Open a link',
+      body: body,
+      child: child,
+    );
+  }
+
+  Widget _tourStep({
+    required GlobalKey key,
+    required int step,
+    required int total,
+    required String title,
+    required String body,
+    required Widget child,
+    double radius = LbRadius.lg,
+  }) {
+    return LbTourStep(
+      showcaseKey: key,
+      scope: _tourScope,
+      title: title,
+      body: body,
+      step: step,
+      total: total,
+      radius: radius,
+      child: child,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -108,11 +213,13 @@ class _SitesHomeState extends State<SitesHome> {
     // Back on this screen: restore its look (a site may have gone fullscreen).
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(LbTheme.pageOverlay);
+    _maybeTour();
   }
 
   Future<void> _add() async {
     final saved = await showSiteEditor(context, store: _store);
     if (saved) _snack('Link added');
+    _maybeTour();
   }
 
   Future<void> _edit(SavedSite site) async {
@@ -123,8 +230,35 @@ class _SitesHomeState extends State<SitesHome> {
   Future<void> _delete(SavedSite site) async {
     final ok = await confirmDeleteSite(context, site);
     if (!ok) return;
+    await SiteData.clearSite(site);
     await _store.remove(site.id);
+    if (_folder != null && !_store.folders.contains(_folder)) {
+      setState(() => _folder = null);
+    }
     _snack('"${site.name}" deleted');
+  }
+
+  Future<void> _togglePin(SavedSite site) async {
+    await _store.setPinned(site.id, !site.pinned);
+    _snack(site.pinned ? '"${site.name}" unpinned' : '"${site.name}" pinned');
+  }
+
+  void _options(SavedSite site) => showLinkOptions(
+    context,
+    site: site,
+    onTogglePin: () => _togglePin(site),
+    onEdit: () => _edit(site),
+    onDelete: () => _delete(site),
+  );
+
+  Future<void> _openPrivacy() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const PrivacyScreen()),
+    );
+    if (mounted && _folder != null && !_store.folders.contains(_folder)) {
+      setState(() => _folder = null);
+    }
   }
 
   void _snack(String message) {
@@ -137,9 +271,18 @@ class _SitesHomeState extends State<SitesHome> {
   }
 
   void _onBack() {
+    // Back closes the tour first.
+    if (_tour.isRunning) {
+      _tour.dismiss();
+      return;
+    }
     if (_query.isNotEmpty) {
       _search.clear();
       setState(() => _query = '');
+      return;
+    }
+    if (_folder != null) {
+      setState(() => _folder = null);
       return;
     }
     final now = DateTime.now();
@@ -154,12 +297,23 @@ class _SitesHomeState extends State<SitesHome> {
 
   List<SavedSite> _filtered(List<SavedSite> sites) {
     final q = _query.trim().toLowerCase();
-    if (q.isEmpty) return sites;
     return [
       for (final s in sites)
-        if (s.name.toLowerCase().contains(q) || s.url.toLowerCase().contains(q))
+        if ((_folder == null || s.folder == _folder) &&
+            (q.isEmpty ||
+                s.name.toLowerCase().contains(q) ||
+                s.url.toLowerCase().contains(q) ||
+                (s.folder?.toLowerCase().contains(q) ?? false)))
           s,
     ];
+  }
+
+  /// "TV subtitle": how the link opens, else its address.
+  String? _tvSubtitle(SavedSite s) {
+    final settings = PrivacyStore.instance.settingsFor(s);
+    if (!settings.keepSignedIn) return 'Private session';
+    if (settings.desktopSite) return 'Desktop site';
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -179,24 +333,48 @@ class _SitesHomeState extends State<SitesHome> {
           toolbarHeight: _isTv ? 84 : 52,
           titleSpacing: pad,
           title: LbWordmark(fontSize: _isTv ? 26 : 22, showSymbol: _isTv),
+          actions: [
+            IconButton(
+              tooltip: 'Privacy and security',
+              iconSize: _isTv ? 32 : 24,
+              onPressed: _openPrivacy,
+              icon: const Icon(Icons.verified_user_outlined),
+            ),
+            SizedBox(width: pad - LbSpace.xs),
+          ],
         ),
+        // Hidden while the list is empty: the empty state has its own
+        // "Add link" button, and a screen gets one primary action.
         floatingActionButton: _isTv
             ? null
-            : DecoratedBox(
-                decoration: const BoxDecoration(
-                  borderRadius: BorderRadius.all(
-                    Radius.circular(LbRadius.pill),
-                  ),
-                  boxShadow: LbShadow.fab,
-                ),
-                child: FloatingActionButton.extended(
-                  onPressed: _add,
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Add link'),
-                ),
+            : ListenableBuilder(
+                listenable: _store,
+                builder: (context, _) => _store.sites.isEmpty
+                    ? const SizedBox.shrink()
+                    : _tourStep(
+                        key: _tourAddMore,
+                        step: 3,
+                        total: 3,
+                        title: 'Add more links',
+                        body: 'Save another link whenever you like.',
+                        radius: LbRadius.pill,
+                        child: DecoratedBox(
+                          decoration: const BoxDecoration(
+                            borderRadius: BorderRadius.all(
+                              Radius.circular(LbRadius.pill),
+                            ),
+                            boxShadow: LbShadow.fab,
+                          ),
+                          child: FloatingActionButton.extended(
+                            onPressed: _add,
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Add link'),
+                          ),
+                        ),
+                      ),
               ),
         body: ListenableBuilder(
-          listenable: _store,
+          listenable: Listenable.merge([_store, PrivacyStore.instance]),
           builder: (context, _) {
             if (!_store.isLoaded) {
               return const Center(child: CircularProgressIndicator());
@@ -212,23 +390,99 @@ class _SitesHomeState extends State<SitesHome> {
 
   Widget _buildList(List<SavedSite> sites, double pad) {
     final shown = _filtered(sites);
+    final folders = _store.folders;
+    final browsing = _query.trim().isEmpty && _folder == null;
+    final pinned = browsing ? _store.pinned : const <SavedSite>[];
+    final recent = browsing ? _store.recent() : const <SavedSite>[];
+    final now = DateTime.now();
     return ListView(
       padding: EdgeInsets.fromLTRB(pad, LbSpace.xxs, pad, 112),
       children: [
-        _SearchField(
-          controller: _search,
-          hint:
-              'Search ${sites.length} ${sites.length == 1 ? 'link' : 'links'}',
-          onChanged: (v) => setState(() => _query = v),
+        _tourStep(
+          key: _tourSearch,
+          step: 1,
+          total: 3,
+          title: 'Find a link',
+          body: 'Search your links by name or by address.',
+          child: _SearchField(
+            controller: _search,
+            hint:
+                'Search ${sites.length} ${sites.length == 1 ? 'link' : 'links'}',
+            onChanged: (v) => setState(() => _query = v),
+          ),
         ),
+        if (folders.isNotEmpty) ...[
+          const SizedBox(height: LbSpace.sm),
+          _FolderChips(
+            folders: folders,
+            counts: {
+              for (final f in folders)
+                f: sites.where((s) => s.folder == f).length,
+            },
+            total: sites.length,
+            selected: _folder,
+            onSelect: (f) => setState(() => _folder = f),
+          ),
+        ],
+        if (pinned.isNotEmpty) ...[
+          const SizedBox(height: LbSpace.section),
+          const LbSectionHeader(title: 'Pinned'),
+          const SizedBox(height: LbSpace.sm),
+          LayoutBuilder(
+            builder: (context, c) {
+              final columns = (c.maxWidth / 92).floor().clamp(4, 8);
+              return GridView.count(
+                crossAxisCount: columns,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: LbSpace.xs,
+                crossAxisSpacing: LbSpace.xxs,
+                childAspectRatio: 0.82,
+                children: [
+                  for (final s in pinned)
+                    PinnedTile(
+                      key: ValueKey('pin-${s.id}'),
+                      site: s,
+                      onOpen: () => _openSite(s),
+                      onOptions: () => _options(s),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+        if (recent.isNotEmpty) ...[
+          const SizedBox(height: LbSpace.section),
+          const LbSectionHeader(title: 'Recently opened'),
+          const SizedBox(height: LbSpace.sm),
+          LbGroup(
+            children: [
+              for (final s in recent)
+                SiteRow(
+                  key: ValueKey('recent-${s.id}'),
+                  site: s,
+                  subtitle:
+                      '${s.domain} · ${whenOpened(s.lastOpened!, now: now)}',
+                  onOpen: () => _openSite(s),
+                  onEdit: () => _edit(s),
+                  onDelete: () => _delete(s),
+                  onTogglePin: () => _togglePin(s),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: LbSpace.section),
-        const LbSectionHeader(title: 'Your links'),
+        LbSectionHeader(
+          title: _folder ?? (_query.trim().isEmpty ? 'All links' : 'Results'),
+        ),
         const SizedBox(height: LbSpace.sm),
         if (shown.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: LbSpace.lg),
             child: Text(
-              'No links match "${_query.trim()}".',
+              _query.trim().isEmpty
+                  ? 'No links in this folder.'
+                  : 'No links match "${_query.trim()}".',
               textAlign: TextAlign.center,
               style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
@@ -236,13 +490,23 @@ class _SitesHomeState extends State<SitesHome> {
         else
           LbGroup(
             children: [
-              for (final site in shown)
-                SiteRow(
-                  key: ValueKey(site.id),
-                  site: site,
-                  onOpen: () => _openSite(site),
-                  onEdit: () => _edit(site),
-                  onDelete: () => _delete(site),
+              for (final (i, site) in shown.indexed)
+                _withFirstLinkTour(
+                  i,
+                  total: 3,
+                  body:
+                      'Tap a link to open it. Use the three-dot button to pin, update or delete it.',
+                  child: SiteRow(
+                    key: ValueKey(site.id),
+                    site: site,
+                    subtitle: _folder == null && site.folder != null
+                        ? '${displayUrl(site.url)} · ${site.folder}'
+                        : null,
+                    onOpen: () => _openSite(site),
+                    onEdit: () => _edit(site),
+                    onDelete: () => _delete(site),
+                    onTogglePin: () => _togglePin(site),
+                  ),
                 ),
             ],
           ),
@@ -252,43 +516,101 @@ class _SitesHomeState extends State<SitesHome> {
     );
   }
 
+  /// TV: rows of tiles – Pinned, then each folder, then the other links –
+  /// with an "Add link" tile at the end (no floating button there).
   Widget _buildTvGrid(List<SavedSite> sites, double pad) {
-    // TV gets an "Add a link" tile at the end (no floating button there).
-    final count = sites.length + 1;
-    return CustomScrollView(
-      slivers: [
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(pad, LbSpace.xs, pad, LbSpace.md),
-          sliver: const SliverToBoxAdapter(
-            child: LbSectionHeader(title: 'Your links'),
-          ),
+    final pinned = _store.pinned;
+    final folders = _store.folders;
+    final sections = <(String, List<SavedSite>)>[
+      if (pinned.isNotEmpty) ('Pinned', pinned),
+      for (final f in folders)
+        (
+          f,
+          [
+            for (final s in sites)
+              if (s.folder == f) s,
+          ],
         ),
+    ];
+    final rest = [
+      for (final s in sites)
+        if (s.folder == null && (!s.pinned || sections.isEmpty)) s,
+    ];
+    sections.add((sections.isEmpty ? 'Your links' : 'Other links', rest));
+
+    var first = true;
+    final slivers = <Widget>[];
+    for (final (si, (title, list)) in sections.indexed) {
+      final last = si == sections.length - 1;
+      if (list.isEmpty && !last) continue;
+      slivers.add(
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            pad,
+            si == 0 ? LbSpace.xs : LbSpace.lg,
+            pad,
+            LbSpace.xs,
+          ),
+          sliver: SliverToBoxAdapter(child: LbSectionHeader(title: title)),
+        ),
+      );
+      final count = list.length + (last ? 1 : 0);
+      final startsTour = first && list.isNotEmpty;
+      if (list.isNotEmpty) first = false;
+      slivers.add(
         SliverPadding(
           // Room around the tiles for the focus ring and scale.
-          padding: EdgeInsets.fromLTRB(pad, LbSpace.xs, pad, LbSpace.tvPage),
+          padding: EdgeInsets.fromLTRB(
+            pad,
+            LbSpace.xs,
+            pad,
+            last ? LbSpace.tvPage : LbSpace.xs,
+          ),
           sliver: SliverGrid(
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 200,
-              mainAxisExtent: 120,
+              maxCrossAxisExtent: 220,
+              mainAxisExtent: 128,
               mainAxisSpacing: LbSpace.md,
               crossAxisSpacing: LbSpace.md,
             ),
             delegate: SliverChildBuilderDelegate((context, i) {
-              if (i >= sites.length) return AddSiteCard(onTap: _add);
-              final site = sites[i];
-              return SiteTvTile(
-                key: ValueKey(site.id),
+              if (i >= list.length) {
+                return _tourStep(
+                  key: _tourAddMore,
+                  step: 2,
+                  total: 2,
+                  title: 'Add more links',
+                  body: 'Choose this tile to add another link.',
+                  child: AddSiteCard(onTap: _add, autofocus: sites.isEmpty),
+                );
+              }
+              final site = list[i];
+              final tile = SiteTvTile(
+                key: ValueKey('$title-${site.id}'),
                 site: site,
-                autofocus: i == 0,
+                subtitle: _tvSubtitle(site),
+                autofocus: startsTour && i == 0,
                 onOpen: () => _openSite(site),
                 onEdit: () => _edit(site),
                 onDelete: () => _delete(site),
+                onTogglePin: () => _togglePin(site),
               );
+              return startsTour
+                  ? _withFirstLinkTour(
+                      i,
+                      total: 2,
+                      body:
+                          'Press OK to open a link. Move right to the three-dot '
+                          'button to pin, update or delete it.',
+                      child: tile,
+                    )
+                  : tile;
             }, childCount: count),
           ),
         ),
-      ],
-    );
+      );
+    }
+    return CustomScrollView(slivers: slivers);
   }
 
   Widget _buildEmpty() {
@@ -308,14 +630,101 @@ class _SitesHomeState extends State<SitesHome> {
               style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
             const SizedBox(height: LbSpace.xl),
-            FilledButton.icon(
-              autofocus: true,
-              onPressed: _add,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Add link'),
+            _tourStep(
+              key: _tourAdd,
+              step: 1,
+              total: 1,
+              title: 'Add your first link',
+              body: _isTv
+                  ? "Type a website's address. It opens full screen here, "
+                        'like an app.'
+                  : "Type or paste a website's address. It opens full "
+                        'screen here, like an app.',
+              child: FilledButton.icon(
+                autofocus: true,
+                onPressed: _add,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add link'),
+              ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// "All 14 · Work 5 · Bills 3": the folder chips under the search field.
+class _FolderChips extends StatelessWidget {
+  const _FolderChips({
+    required this.folders,
+    required this.counts,
+    required this.total,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  final List<String> folders;
+  final Map<String, int> counts;
+  final int total;
+  final String? selected;
+  final ValueChanged<String?> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget chip(String label, int n, String? value) {
+      final on = selected == value;
+      return Padding(
+        padding: const EdgeInsets.only(right: LbSpace.xs),
+        child: Semantics(
+          button: true,
+          selected: on,
+          label: '$label, $n ${n == 1 ? 'link' : 'links'}',
+          excludeSemantics: true,
+          child: Material(
+            color: on ? LbColors.violet : LbColors.card,
+            shape: const StadiumBorder(),
+            child: InkWell(
+              customBorder: const StadiumBorder(),
+              onTap: () => onSelect(value),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: LbSize.touch),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: LbType.chip.copyWith(
+                        color: on ? LbColors.cream : LbColors.text,
+                        fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '$n',
+                      style: LbType.chip.copyWith(
+                        color: on ? LbColors.rose : LbColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: LbSize.touch,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          chip('All', total, null),
+          for (final f in folders) chip(f, counts[f] ?? 0, f),
+        ],
       ),
     );
   }
@@ -381,7 +790,12 @@ class _StorageNote extends StatelessWidget {
             color: LbColors.textMuted,
           ),
           const SizedBox(width: 6),
-          Expanded(child: Text('Saved on this device.', style: LbType.caption)),
+          Expanded(
+            child: Text(
+              'Saved on this device. Never synced.',
+              style: LbType.caption,
+            ),
+          ),
         ],
       ),
     );

@@ -5,14 +5,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
 import '../models/saved_site.dart';
+import 'privacy_store.dart';
+import 'site_icons.dart';
+import 'site_nav_store.dart';
 
 /// Result of adding/updating a site.
 enum SiteSaveResult { saved, invalidUrl, duplicate, notFound }
 
 /// Saved websites, stored locally on the device (SharedPreferences).
 class SiteStore extends ChangeNotifier {
+  SiteStore();
+
+  /// The app's links, shared by the Lobby and every open site.
+  static final SiteStore instance = SiteStore();
+
   static const String _sitesKey = 'saved_sites_v1';
-  static const String _seededKey = 'saved_sites_seeded_v1';
 
   List<SavedSite> _sites = const [];
   bool _loaded = false;
@@ -20,12 +27,13 @@ class SiteStore extends ChangeNotifier {
   List<SavedSite> get sites => List.unmodifiable(_sites);
   bool get isLoaded => _loaded;
 
-  /// Primeshows, added on the very first start (the user can delete it).
+  /// Primeshows. It is never added to the list automatically; primeshows.org
+  /// deep links still open it when the user hasn't saved it.
   static SavedSite get defaultSite => const SavedSite(
-        id: 'default-primeshows',
-        name: AppConfig.appName,
-        url: AppConfig.homeUrl,
-      );
+    id: 'default-primeshows',
+    name: AppConfig.appName,
+    url: AppConfig.homeUrl,
+  );
 
   Future<void> load() async {
     try {
@@ -36,36 +44,50 @@ class SiteStore extends ChangeNotifier {
         try {
           final decoded = jsonDecode(raw);
           if (decoded is List) {
-            sites = decoded.map(SavedSite.fromJson).whereType<SavedSite>().toList();
+            sites = decoded
+                .map(SavedSite.fromJson)
+                .whereType<SavedSite>()
+                .toList();
           }
         } catch (e) {
           debugPrint('SiteStore: could not read saved sites ($e)');
         }
       }
-      if (!(prefs.getBool(_seededKey) ?? false)) {
-        if (sites.isEmpty) sites = [defaultSite];
-        await prefs.setBool(_seededKey, true);
-        await prefs.setString(_sitesKey, _encode(sites));
-      }
+      // A new install starts with an empty list (the Lobby shows its empty
+      // state). Installs that already saved Primeshows keep it.
       _sites = sites;
     } catch (e) {
       debugPrint('SiteStore: storage unavailable ($e)');
-      _sites = [defaultSite];
+      _sites = const [];
     }
     _loaded = true;
     notifyListeners();
   }
 
-  Future<SiteSaveResult> add({required String name, required String url}) async {
+  /// The link [add] saved last (to store its settings under its id).
+  SavedSite? lastAdded;
+
+  Future<SiteSaveResult> add({
+    required String name,
+    required String url,
+    String? folder,
+  }) async {
     final normalized = normalizeUrl(url);
     if (normalized == null) return SiteSaveResult.invalidUrl;
     if (containsUrl(normalized)) return SiteSaveResult.duplicate;
+    // Unique even when two links are added within the clock's resolution.
+    var stamp = DateTime.now().microsecondsSinceEpoch;
+    while (byId('$stamp') != null) {
+      stamp++;
+    }
     final site = SavedSite(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: '$stamp',
       name: name.trim().isEmpty ? defaultNameFor(normalized) : name.trim(),
       url: normalized,
+      folder: cleanFolder(folder),
     );
     _sites = [..._sites, site];
+    lastAdded = site;
     await _persist();
     return SiteSaveResult.saved;
   }
@@ -74,23 +96,98 @@ class SiteStore extends ChangeNotifier {
     String id, {
     required String name,
     required String url,
+    String? folder,
   }) async {
     final index = _sites.indexWhere((s) => s.id == id);
     if (index < 0) return SiteSaveResult.notFound;
     final normalized = normalizeUrl(url);
     if (normalized == null) return SiteSaveResult.invalidUrl;
     if (containsUrl(normalized, exceptId: id)) return SiteSaveResult.duplicate;
+    final f = cleanFolder(folder);
     final updated = _sites[index].copyWith(
       name: name.trim().isEmpty ? defaultNameFor(normalized) : name.trim(),
       url: normalized,
+      folder: f,
+      clearFolder: f == null,
     );
     _sites = [..._sites]..[index] = updated;
     await _persist();
     return SiteSaveResult.saved;
   }
 
+  Future<void> _replace(String id, SavedSite Function(SavedSite) change) async {
+    final index = _sites.indexWhere((s) => s.id == id);
+    if (index < 0) return;
+    _sites = [..._sites]..[index] = change(_sites[index]);
+    await _persist();
+  }
+
+  Future<void> setPinned(String id, bool pinned) =>
+      _replace(id, (s) => s.copyWith(pinned: pinned));
+
+  /// Remembers when a link was opened, for "Recently opened".
+  Future<void> markOpened(String id, {DateTime? at}) =>
+      _replace(id, (s) => s.copyWith(lastOpened: at ?? DateTime.now()));
+
+  /// Takes every link out of "Recently opened".
+  Future<void> clearHistory() async {
+    _sites = [
+      for (final s in _sites)
+        SavedSite(
+          id: s.id,
+          name: s.name,
+          url: s.url,
+          folder: s.folder,
+          pinned: s.pinned,
+        ),
+    ];
+    await _persist();
+  }
+
+  /// Folder names in use, A–Z.
+  List<String> get folders {
+    final names = {for (final s in _sites) ?s.folder}.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return names;
+  }
+
+  List<SavedSite> get pinned => [
+    for (final s in _sites)
+      if (s.pinned) s,
+  ];
+
+  /// Opened links, most recent first.
+  List<SavedSite> recent({int limit = 3}) {
+    final opened = [
+      for (final s in _sites)
+        if (s.lastOpened != null) s,
+    ]..sort((a, b) => b.lastOpened!.compareTo(a.lastOpened!));
+    return opened.take(limit).toList();
+  }
+
+  /// "  work " → "Work"-style trim; empty → null.
+  static String? cleanFolder(String? folder) {
+    final f = folder?.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (f == null || f.isEmpty) return null;
+    return f.length > 24 ? f.substring(0, 24) : f;
+  }
+
   Future<void> remove(String id) async {
     _sites = _sites.where((s) => s.id != id).toList();
+    await _persist();
+    await SiteNavStore.remove(id);
+    await SiteIcons.instance.remove(id);
+    await PrivacyStore.instance.removeSite(id);
+  }
+
+  /// Deletes every link and what was stored for it.
+  Future<void> removeAll() async {
+    for (final s in List.of(_sites)) {
+      await SiteNavStore.remove(s.id);
+      await SiteIcons.instance.remove(s.id);
+      await PrivacyStore.instance.removeSite(s.id);
+    }
+    _sites = const [];
     await _persist();
   }
 
@@ -140,8 +237,9 @@ class SiteStore extends ChangeNotifier {
     return '$host$port$path$query';
   }
 
-  static final RegExp _hostPattern =
-      RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$');
+  static final RegExp _hostPattern = RegExp(
+    r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$',
+  );
 
   /// Turns user input into a clean http(s) URL, or `null` if it isn't one.
   ///

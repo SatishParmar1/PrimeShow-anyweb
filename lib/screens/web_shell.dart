@@ -12,12 +12,27 @@ import 'package:share_plus/share_plus.dart';
 import '../config/app_config.dart';
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../models/site_nav.dart';
+import '../models/site_settings.dart';
+import '../services/first_run.dart';
+import '../services/privacy_store.dart';
+import '../services/site_data.dart';
+import '../services/site_icons.dart';
+import '../services/site_nav_store.dart';
+import '../services/site_store.dart';
+import '../services/tour_runner.dart';
+import '../utils/ad_block.dart';
 import '../utils/app_device.dart';
 import '../utils/link_handler.dart';
+import '../utils/site_nav_js.dart';
 import '../widgets/app_bottom_bar.dart';
+import '../widgets/link_rail.dart';
 import '../widgets/more_sheet.dart';
 import '../widgets/offline_view.dart';
+import '../widgets/page_tools.dart';
+import 'site_settings_screen.dart';
 import '../widgets/splash_overlay.dart';
+import '../widgets/tab_editor_sheet.dart';
 import '../widgets/tv_nav_rail.dart';
 
 /// Shows one saved website in a WebView and wraps it with native navigation,
@@ -53,6 +68,13 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   int _webViewGeneration = 0;
 
   bool _showSplash = true;
+
+  // Showcase tour of the shell, shown the first time any site opens.
+  static const String _tourScope = 'shell';
+  final TourRunner _tour = TourRunner(_tourScope);
+  final GlobalKey _tourBar = GlobalKey(debugLabel: 'tour tab bar');
+  final GlobalKey _tourMore = GlobalKey(debugLabel: 'tour more');
+  final GlobalKey _tourRail = GlobalKey(debugLabel: 'tour side menu');
   bool _hasError = false;
   bool _loadFailed = false;
   bool _isOffline = false;
@@ -66,45 +88,142 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   DateTime? _lastUserNavigation;
 
+  // ---- Privacy and page tools ----
+  late SiteSettings _siteSettings = PrivacyStore.instance.settingsFor(
+    widget.site,
+  );
+  late _Applied _applied = _currentApplied();
+
+  /// Hosts the user let open once (from the redirect banner), and hosts a
+  /// redirect reached while blocking is off: they stay inside the link.
+  final Set<String> _allowOnce = {};
+
+  /// The redirect just stopped, shown in the banner.
+  ({String host, String url})? _blocked;
+  Timer? _blockedTimer;
+  final FocusNode _bannerFocus = FocusNode(debugLabel: 'redirect banner');
+
+  late final FindInteractionController _find = FindInteractionController(
+    onFindResultReceived: (controller, active, total, done) {
+      if (!done || !mounted) return;
+      setState(() {
+        _findTotal = total;
+        _findCurrent = total == 0 ? 0 : active + 1;
+      });
+    },
+  );
+  bool _findOpen = false;
+  int _findCurrent = 0;
+  int _findTotal = 0;
+
+  _Applied _currentApplied() => (
+    ads: PrivacyStore.instance.blocksAdsOn(widget.site),
+    thirdParty: PrivacyStore.instance.blockThirdPartyCookies,
+    desktop: _siteSettings.desktopSite,
+    zoom: _siteSettings.textZoom,
+  );
+
   // ---- Android TV ----
   final FocusNode _webFocus = FocusNode(debugLabel: 'web');
   final GlobalKey _webAreaKey = GlobalKey();
-  late final List<_TvItem> _tvItems = _buildTvItems();
-  late final List<FocusNode> _railNodes = List.generate(
-    _tvItems.length,
-    (i) => FocusNode(debugLabel: 'rail-$i'),
-  );
+  late List<_TvItem> _tvItems = _buildTvItems();
+  late List<FocusNode> _railNodes = _buildRailNodes();
+
+  List<FocusNode> _buildRailNodes() =>
+      List.generate(_tvItems.length, (i) => FocusNode(debugLabel: 'rail-$i'));
 
   bool get _isTv => AppDevice.isTv;
 
   // ---- The website shown by this shell ----
   String get _homeUrl => widget.site.url;
   bool get _isPrimeshows => widget.site.isPrimeshows;
-  List<AppTab> get _tabs => _isPrimeshows ? AppConfig.tabs : AppConfig.genericTabs;
+  List<AppTab> get _tabs => _isPrimeshows ? AppConfig.tabs : _siteTabs;
 
-  /// Links to this website (and its sub-domains) stay in the app.
-  bool _isInternal(Uri uri) =>
+  /// Other websites: tabs read from the site's own menu, or chosen by the
+  /// user (Primeshows keeps its fixed tabs).
+  late SiteNav _nav = _isPrimeshows
+      ? const SiteNav()
+      : SiteNavStore.load(widget.site.id);
+  late List<AppTab> _siteTabs = _buildSiteTabs();
+
+  List<AppTab> _buildSiteTabs() => [
+    for (final slot in _nav.tabs) _appTabFor(slot),
+    AppConfig.genericTabs.last, // More
+  ];
+
+  static AppTab _appTabFor(TabSlot slot) {
+    final (icon, active) = tabSlotIcons(slot);
+    final link = slot.link;
+    return AppTab(
+      label: slot.label,
+      icon: icon,
+      activeIcon: active,
+      path: link?.path,
+      action: switch (slot.kind) {
+        TabSlotKind.home => TabAction.home,
+        TabSlotKind.back => TabAction.back,
+        TabSlotKind.forward => TabAction.forward,
+        TabSlotKind.reload => TabAction.reload,
+        TabSlotKind.page => TabAction.open,
+      },
+      matchPaths: link == null ? const [] : [link.bare],
+      exactMatch: link != null && link.bare == '/',
+    );
+  }
+
+  /// This website's own pages (and its sub-domains').
+  bool _ownsUri(Uri uri) =>
       LinkHandler.isWeb(uri) && widget.site.ownsHost(uri.host);
 
-  String _urlForPath(String path) => Uri.parse(_homeUrl)
-      .resolve(path.startsWith('/') ? path : '/$path')
-      .toString();
+  /// Pages that open inside the link: its own, and sites the user allowed
+  /// (always, or once).
+  bool _isInternal(Uri uri) =>
+      _ownsUri(uri) ||
+      (LinkHandler.isWeb(uri) &&
+          (_siteSettings.ruleFor(uri.host) == true ||
+              _allowOnce.contains(uri.host.toLowerCase())));
+
+  String _urlForPath(String path) => Uri.parse(
+    _homeUrl,
+  ).resolve(path.startsWith('/') ? path : '/$path').toString();
 
   /// TV side menu: Primeshows pages, or Home/Back/Forward/Reload for other
   /// sites; always followed by "More" and "My websites".
   List<_TvItem> _buildTvItems() => [
-        if (_isPrimeshows)
-          for (final l in AppConfig.tvRailLinks)
-            _TvItem(l.label, l.icon, TabAction.open, link: l)
-        else ...const [
-          _TvItem('Home', Icons.home_rounded, TabAction.home),
-          _TvItem('Back', Icons.arrow_back_rounded, TabAction.back),
-          _TvItem('Forward', Icons.arrow_forward_rounded, TabAction.forward),
-          _TvItem('Reload', Icons.refresh_rounded, TabAction.reload),
-        ],
-        const _TvItem('More', Icons.grid_view_rounded, TabAction.more),
-        const _TvItem('Lobby', Icons.apps_rounded, null),
-      ];
+    if (_isPrimeshows)
+      for (final l in AppConfig.tvRailLinks)
+        _TvItem(l.label, l.icon, TabAction.open, link: l)
+    else
+      for (final tab in _siteTabs)
+        if (!tab.isMore)
+          _TvItem(
+            tab.label,
+            tab.activeIcon,
+            tab.action,
+            link: tab.path == null
+                ? null
+                : MenuLink(
+                    tab.label,
+                    tab.activeIcon,
+                    tab.path!,
+                    alsoMatch: tab.matchPaths,
+                  ),
+          ),
+    const _TvItem(
+      'Text size',
+      Icons.format_size_rounded,
+      null,
+      special: _TvSpecial.textSize,
+    ),
+    const _TvItem(
+      'Clear site data',
+      Icons.delete_sweep_outlined,
+      null,
+      special: _TvSpecial.clearData,
+    ),
+    const _TvItem('More', Icons.grid_view_rounded, TabAction.more),
+    const _TvItem('Lobby', Icons.apps_rounded, null),
+  ];
 
   int _tvSelectedIndex() {
     for (var i = 0; i < _tvItems.length; i++) {
@@ -137,12 +256,21 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     _pullToRefresh = _createPullToRefresh();
 
     _splashTimer = Timer(AppConfig.splashTimeout, _hideSplash);
-    _connectivitySub =
-        Connectivity().onConnectivityChanged.listen(_onConnectivityChanged);
+    _connectivitySub = Connectivity().onConnectivityChanged.listen(
+      _onConnectivityChanged,
+    );
+    PrivacyStore.instance.addListener(_onPrivacyChanged);
+    SiteStore.instance.markOpened(widget.site.id);
   }
 
   @override
   void dispose() {
+    PrivacyStore.instance.removeListener(_onPrivacyChanged);
+    _blockedTimer?.cancel();
+    _bannerFocus.dispose();
+    // Private session: nothing of the site stays once you leave it.
+    if (!_siteSettings.keepSignedIn) SiteData.clearSite(widget.site);
+    _tour.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _connectivitySub?.cancel();
     _splashTimer?.cancel();
@@ -224,16 +352,21 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   bool _isHome(String url) {
     final uri = Uri.tryParse(url);
-    return uri != null && _isInternal(uri) && _pathOf(url) == _pathOf(_homeUrl);
+    return uri != null && _ownsUri(uri) && _pathOf(url) == _pathOf(_homeUrl);
   }
 
   int _tabIndexFor(String url, {required int fallback}) {
     final uri = Uri.tryParse(url);
-    if (uri == null || !_isInternal(uri)) return fallback;
-    if (!_isPrimeshows) {
-      return _isHome(url) ? _tabs.indexWhere((t) => t.action == TabAction.home) : -1;
-    }
+    if (uri == null || !_ownsUri(uri)) return fallback;
     final path = _pathOf(url);
+    if (!_isPrimeshows) {
+      for (var i = 0; i < _tabs.length; i++) {
+        final tab = _tabs[i];
+        if (tab.action == TabAction.home && _isHome(url)) return i;
+        if (tab.action == TabAction.open && tab.matches(path)) return i;
+      }
+      return -1;
+    }
     for (var i = 0; i < _tabs.length; i++) {
       final tab = _tabs[i];
       if (!tab.isMore && tab.matches(path)) return i;
@@ -295,6 +428,40 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   void _hideSplash() {
     _splashTimer?.cancel();
     if (_showSplash && mounted) setState(() => _showSplash = false);
+    _maybeTour();
+  }
+
+  /// The shell tour, once the page is showing (not over an error or video).
+  void _maybeTour() {
+    if (!mounted || _showSplash || _isFullscreen || _hasError) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    _tour.start(
+      FirstRun.shellTour,
+      _isTv ? [_tourRail] : [_tourBar, _tourMore],
+    );
+  }
+
+  Widget _tourStep({
+    required GlobalKey key,
+    required int step,
+    required int total,
+    required String title,
+    required String body,
+    required Widget child,
+    double radius = LbRadius.lg,
+    EdgeInsets padding = const EdgeInsets.all(LbSpace.xxs),
+  }) {
+    return LbTourStep(
+      showcaseKey: key,
+      scope: _tourScope,
+      title: title,
+      body: body,
+      step: step,
+      total: total,
+      radius: radius,
+      padding: padding,
+      child: child,
+    );
   }
 
   void _snack(String message) {
@@ -302,10 +469,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 2),
-        ),
+        SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
       );
   }
 
@@ -384,16 +548,69 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     }
   }
 
+  /// Other links to jump to: pinned first, then recently opened.
+  List<SavedSite> _switchTargets({int limit = 6}) {
+    final store = SiteStore.instance;
+    final out = <SavedSite>[];
+    for (final s in [...store.pinned, ...store.recent(limit: limit)]) {
+      if (s.id == widget.site.id || out.any((o) => o.id == s.id)) continue;
+      out.add(s);
+    }
+    return out.take(limit).toList();
+  }
+
   Future<void> _openMore() async {
+    final c = _controller;
+    var canBack = false;
+    var canForward = false;
+    try {
+      canBack = c != null && await c.canGoBack();
+      canForward = c != null && await c.canGoForward();
+    } catch (_) {}
+    final cookies = (await SiteData.cookiesOf(widget.site)).length;
+    if (!mounted) return;
     final action = await showMoreSheet(
       context,
       currentPath: _currentPath,
       site: widget.site,
       links: _isPrimeshows ? AppConfig.menuLinks : const [],
+      canEditTabs: !_isPrimeshows,
+      info: ShellMenuInfo(
+        canGoBack: canBack,
+        canGoForward: canForward,
+        textZoom: _siteSettings.textZoom,
+        desktopSite: _siteSettings.desktopSite,
+        blocksAds: _applied.ads,
+        redirectsStopped: PrivacyStore.instance.blockedRedirects(
+          siteId: widget.site.id,
+        ),
+        cookieCount: cookies,
+        switchTo: _switchTargets(),
+      ),
     );
     if (action == null || !mounted) return;
 
     switch (action.type) {
+      case MoreActionType.back:
+        await _runAction(TabAction.back);
+      case MoreActionType.forward:
+        await _runAction(TabAction.forward);
+      case MoreActionType.find:
+        _openFind();
+      case MoreActionType.textSize:
+        await _openTextSize();
+      case MoreActionType.siteSettings:
+        await _openSiteSettings();
+      case MoreActionType.toggleDesktop:
+        await _saveSettings(
+          _siteSettings.copyWith(desktopSite: !_siteSettings.desktopSite),
+        );
+        _snack(
+          _siteSettings.desktopSite ? 'Desktop site on' : 'Desktop site off',
+        );
+      case MoreActionType.switchTo:
+        final other = action.site;
+        if (other != null) _switchTo(other);
       case MoreActionType.openPath:
         setState(() => _selectedTab = _moreTabIndex);
         await _navigateTo(action.path!);
@@ -412,11 +629,345 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
         } else {
           await _controller?.reload();
         }
+      case MoreActionType.editTabs:
+        await _editTabs();
       case MoreActionType.clearCache:
         await InAppWebViewController.clearAllCache();
         await _controller?.reload();
         _snack('Cache cleared');
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Privacy settings, page tools and other links
+  // ---------------------------------------------------------------------------
+
+  Future<void> _saveSettings(SiteSettings next) =>
+      PrivacyStore.instance.saveSettings(widget.site.id, next);
+
+  /// A setting changed (here, in Site settings or in Privacy): apply what
+  /// the WebView needs, and reload when the page must load again.
+  void _onPrivacyChanged() {
+    _siteSettings = PrivacyStore.instance.settingsFor(widget.site);
+    final before = _applied;
+    final now = _currentApplied();
+    if (now == before) return;
+    _applied = now;
+    final c = _controller;
+    if (c == null) return;
+    final reload =
+        now.ads != before.ads ||
+        now.desktop != before.desktop ||
+        now.thirdParty != before.thirdParty;
+    _applySettings(c, reload: reload);
+  }
+
+  Future<void> _applySettings(
+    InAppWebViewController c, {
+    required bool reload,
+  }) async {
+    try {
+      await c.setSettings(settings: _settings);
+      if (reload) await c.reload();
+    } catch (e) {
+      debugPrint('setSettings failed: $e');
+    }
+  }
+
+  void _openFind() {
+    setState(() {
+      _findOpen = true;
+      _findCurrent = 0;
+      _findTotal = 0;
+    });
+  }
+
+  void _closeFind() {
+    _find.clearMatches().catchError((_) {});
+    setState(() => _findOpen = false);
+    if (_isTv) _webFocus.requestFocus();
+  }
+
+  Future<void> _openTextSize() async {
+    await showTextSizeSheet(
+      context,
+      initial: _siteSettings.textZoom,
+      onChanged: (z) => _saveSettings(_siteSettings.copyWith(textZoom: z)),
+    );
+    if (mounted && _isTv) _webFocus.requestFocus();
+  }
+
+  Future<void> _openSiteSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SiteSettingsScreen(site: widget.site),
+      ),
+    );
+    if (mounted && _isTv) _webFocus.requestFocus();
+  }
+
+  /// TV menu: delete this site's cookies and data, then load it again.
+  Future<void> _clearSiteData() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear site data?'),
+        content: Text(
+          "${widget.site.name}'s cookies and saved data are deleted, and "
+          "you'll be signed out of it.",
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: LbColors.dangerBg,
+              foregroundColor: LbColors.danger,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await SiteData.clearSite(widget.site);
+    if (!mounted) return;
+    _loadUrl(_homeUrl);
+    _snack('Site data cleared');
+    if (_isTv) _webFocus.requestFocus();
+  }
+
+  /// Opens another link in place of this one.
+  void _switchTo(SavedSite other) {
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(builder: (_) => WebShell(site: other)),
+    );
+  }
+
+  /// A redirect to [uri] was stopped: count it, and offer to let it
+  /// through (unless it's a known ad server).
+  void _onRedirectBlocked(Uri uri, {bool quiet = false}) {
+    PrivacyStore.instance.recordBlockedRedirect(widget.site.id);
+    debugPrint('Blocked automatic redirect to $uri');
+    if (quiet || !mounted) return;
+    final host = uri.host.toLowerCase();
+    setState(() => _blocked = (host: host, url: uri.toString()));
+    _blockedTimer?.cancel();
+    _blockedTimer = Timer(const Duration(seconds: 15), _dismissBlocked);
+    if (_isTv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _blocked != null) _bannerFocus.requestFocus();
+      });
+    }
+  }
+
+  void _dismissBlocked() {
+    _blockedTimer?.cancel();
+    if (!mounted || _blocked == null) return;
+    final hadFocus = _bannerFocus.hasFocus;
+    setState(() => _blocked = null);
+    if (_isTv && hadFocus) _webFocus.requestFocus();
+  }
+
+  Future<void> _allowBlocked({required bool always}) async {
+    final b = _blocked;
+    if (b == null) return;
+    _dismissBlocked();
+    if (always) {
+      await _saveSettings(_siteSettings.withRule(b.host, true));
+    } else {
+      _allowOnce.add(b.host);
+    }
+    _loadUrl(b.url);
+  }
+
+  static bool _isAdHost(String host) {
+    final h = host.toLowerCase();
+    return AdBlock.domains.any((d) => h == d || h.endsWith('.$d'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tabs for websites other than Primeshows
+  // ---------------------------------------------------------------------------
+
+  /// Reads the site's own menu after a page loads. Pages found on the home
+  /// page replace earlier ones; other pages only fill an empty list, so the
+  /// tabs don't change while the user browses.
+  Future<void> _scanSiteNav({bool retry = true}) async {
+    final c = _controller;
+    if (_isPrimeshows || c == null) return;
+    final scannedUrl = _currentUrl;
+    Map<String, dynamic>? data;
+    try {
+      final r = await c.callAsyncJavaScript(
+        functionBody: SiteNavJs.scanFunctionBody,
+      );
+      final v = r?.value;
+      if (v is String) data = jsonDecode(v) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('Site menu scan failed: $e');
+    }
+    if (!mounted || data == null || scannedUrl != _currentUrl) return;
+
+    final home = _pathOf(_homeUrl);
+    List<NavLink> read(String key) {
+      final list = data![key];
+      if (list is! List) return const [];
+      final seen = <String>{};
+      return [
+        for (final item in list)
+          if (_navLinkFrom(item) case final l?)
+            // The app has its own Home tab.
+            if (l.bare != '/' &&
+                l.bare != home &&
+                l.label.toLowerCase() != 'home' &&
+                seen.add(l.bare))
+              l,
+      ];
+    }
+
+    final bar = read('bar');
+    final shortcuts = read('shortcuts');
+    // In a long menu the main sections have short names ("Movies"); longer
+    // ones ("Netflix Originals") go after them, each group in the site's
+    // order.
+    final menu = read('menu');
+    final shortFirst = [
+      ...menu.where((l) => l.label.length <= 12),
+      ...menu.where((l) => l.label.length > 12),
+    ];
+    // The site's own tab bar maps best, then its app shortcuts, then its
+    // main menu.
+    final pages = bar.length >= 2
+        ? bar
+        : shortcuts.length >= 2
+        ? shortcuts
+        : shortFirst;
+    if (pages.isEmpty) {
+      // Single-page apps often draw their menu after the load event.
+      if (retry) {
+        Future.delayed(const Duration(seconds: 2), () {
+          if (mounted && scannedUrl == _currentUrl) _scanSiteNav(retry: false);
+        });
+      }
+      if (!_isHome(scannedUrl)) return;
+    }
+
+    final onHome = _isHome(scannedUrl);
+    if (!onHome && _nav.found.isNotEmpty) return;
+    final next = _nav.copyWith(
+      found: pages.take(8).toList(),
+      siteBarFound: onHome
+          ? bar.length >= 2
+          : _nav.siteBarFound || bar.isNotEmpty,
+    );
+    if (_sameNav(next, _nav)) return;
+    await _applyNav(next);
+  }
+
+  static NavLink? _navLinkFrom(Object? item) {
+    final raw = NavLink.fromJson(item);
+    if (raw == null) return null;
+    // "🎬 Netflix Originals" → "Netflix Originals".
+    final label = raw.label
+        .replaceAll(
+          RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$', unicode: true),
+          '',
+        )
+        .trim();
+    if (label.isEmpty) return null;
+    final link = NavLink(label, raw.path);
+    // "/news/" and "/news" are the same page.
+    final q = link.path.indexOf('?');
+    var path = q < 0 ? link.path : link.path.substring(0, q);
+    if (path.length > 1 && path.endsWith('/')) {
+      path = path.substring(0, path.length - 1);
+    }
+    return NavLink(link.label, q < 0 ? path : '$path${link.path.substring(q)}');
+  }
+
+  static bool _sameNav(SiteNav a, SiteNav b) =>
+      a.siteBarFound == b.siteBarFound &&
+      a.found.length == b.found.length &&
+      [
+        for (var i = 0; i < a.found.length; i++) a.found[i] == b.found[i],
+      ].every((same) => same);
+
+  /// Saves [next] and rebuilds the tab bar and TV menu.
+  Future<void> _applyNav(SiteNav next) async {
+    final hideChanged = next.hideSiteBar != _nav.hideSiteBar;
+    setState(() {
+      _nav = next;
+      _siteTabs = _buildSiteTabs();
+      if (_isTv) {
+        for (final n in _railNodes) {
+          n.dispose();
+        }
+        _tvItems = _buildTvItems();
+        _railNodes = _buildRailNodes();
+      }
+      _selectedTab = _tabIndexFor(_currentUrl, fallback: -1);
+    });
+    if (hideChanged) {
+      await _controller?.evaluateJavascript(
+        source: SiteNavJs.setHide(next.hideSiteBar),
+      );
+    }
+    await SiteNavStore.save(widget.site.id, next);
+  }
+
+  /// When the Lobby couldn't read this site's logo (some sites refuse
+  /// requests that don't come from a browser), take the icon addresses the
+  /// loaded page lists.
+  Future<void> _readLogo() async {
+    final icons = SiteIcons.instance;
+    final c = _controller;
+    if (c == null || icons.of(widget.site) != null) return;
+    try {
+      final r = await c.evaluateJavascript(
+        source: '''
+(function () {
+  var out = [], ls = document.querySelectorAll('link[rel*="icon"]');
+  for (var i = 0; i < ls.length; i++) if (ls[i].href) out.push(ls[i].href);
+  return JSON.stringify(out);
+})()''',
+      );
+      final list = r is String ? jsonDecode(r) : r;
+      if (list is! List) return;
+      await icons.ensure(widget.site, hints: [for (final h in list) '$h']);
+    } catch (e) {
+      debugPrint('Logo read failed: $e');
+    }
+  }
+
+  Future<void> _editTabs() async {
+    final uri = Uri.tryParse(_currentUrl);
+    NavLink? current;
+    if (uri != null && _ownsUri(uri) && !_isHome(_currentUrl)) {
+      var title = (_pageTitle ?? '').trim();
+      // "Page name | Site name" → "Page name".
+      title = title.split(RegExp(r'\s[|\-–—·]\s')).first.trim();
+      if (title.isEmpty) title = _currentPath.split('/').last;
+      if (title.length > 24) title = '${title.substring(0, 23).trim()}…';
+      current = NavLink(
+        title,
+        uri.hasQuery ? '$_currentPath?${uri.query}' : _currentPath,
+      );
+    }
+    final result = await showTabEditor(
+      context,
+      nav: _nav,
+      currentPage: current,
+    );
+    if (result == null || !mounted) return;
+    await _applyNav(result);
+    if (_isTv && mounted) _webFocus.requestFocus();
   }
 
   Future<String> _pageUrl() async {
@@ -434,8 +985,9 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       ShareParams(
         text: title.isEmpty ? url : '$title\n$url',
         subject: title.isEmpty ? AppConfig.appName : title,
-        sharePositionOrigin:
-            box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+        sharePositionOrigin: box == null
+            ? null
+            : box.localToGlobal(Offset.zero) & box.size,
       ),
     );
   }
@@ -446,6 +998,22 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   Future<void> _handleBack() async {
     final c = _controller;
+
+    // Back closes the tour first.
+    if (_tour.isRunning) {
+      _tour.dismiss();
+      return;
+    }
+
+    // Then the redirect banner and the find bar.
+    if (_blocked != null) {
+      _dismissBlocked();
+      return;
+    }
+    if (_findOpen) {
+      _closeFind();
+      return;
+    }
 
     if (_isFullscreen) {
       await c?.evaluateJavascript(source: _exitFullscreenJs);
@@ -608,12 +1176,15 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     final raw = url.toString();
     final userInitiated = _isUserInitiated(action);
     if (userInitiated) _lastUserNavigation = DateTime.now();
-    final allowed = userInitiated || !AppConfig.blockAutoRedirects;
+    final allowed = userInitiated || !_siteSettings.blockRedirects;
 
     // Android intent:// links.
     if (raw.toLowerCase().startsWith('intent:')) {
       if (allowed) {
-        final fallback = await LinkHandler.openSpecial(raw, isInternal: _isInternal);
+        final fallback = await LinkHandler.openSpecial(
+          raw,
+          isInternal: _isInternal,
+        );
         if (fallback != null) _loadUrl(fallback);
       }
       return NavigationActionPolicy.CANCEL;
@@ -625,12 +1196,24 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (_isInternal(uri)) return NavigationActionPolicy.ALLOW;
 
     if (LinkHandler.isWeb(uri)) {
-      if (allowed) {
-        await LinkHandler.openInBrowser(uri);
-      } else {
-        debugPrint('Blocked automatic redirect to $uri');
+      // A site the user blocked never opens.
+      if (_siteSettings.ruleFor(uri.host) == false) {
+        _onRedirectBlocked(uri, quiet: true);
+        return NavigationActionPolicy.CANCEL;
       }
-      return NavigationActionPolicy.CANCEL;
+      // A tapped link to another site opens in the browser.
+      if (userInitiated) {
+        await LinkHandler.openInBrowser(uri);
+        return NavigationActionPolicy.CANCEL;
+      }
+      // The page sent itself elsewhere: stopped (ad servers quietly), or,
+      // with blocking off for this link, followed inside it.
+      if (_siteSettings.blockRedirects) {
+        _onRedirectBlocked(uri, quiet: _isAdHost(uri.host));
+        return NavigationActionPolicy.CANCEL;
+      }
+      _allowOnce.add(uri.host.toLowerCase());
+      return NavigationActionPolicy.ALLOW;
     }
 
     // tel:, mailto:, whatsapp:, market:, …
@@ -663,7 +1246,10 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     }
     if (uri != null && LinkHandler.isWebViewScheme(uri)) return false;
 
-    final fallback = await LinkHandler.openSpecial(raw, isInternal: _isInternal);
+    final fallback = await LinkHandler.openSpecial(
+      raw,
+      isInternal: _isInternal,
+    );
     if (fallback != null) _loadUrl(fallback);
     return false;
   }
@@ -673,38 +1259,44 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   InAppWebViewSettings get _settings => InAppWebViewSettings(
-        isInspectable: kDebugMode,
-        javaScriptEnabled: true,
-        javaScriptCanOpenWindowsAutomatically: false,
-        supportMultipleWindows: true,
-        useShouldOverrideUrlLoading: true,
-        useOnRenderProcessGone: true,
-        mediaPlaybackRequiresUserGesture: false,
-        allowsInlineMediaPlayback: true,
-        allowsPictureInPictureMediaPlayback: true,
-        allowsAirPlayForMediaPlayback: true,
-        iframeAllowFullscreen: true,
-        domStorageEnabled: true,
-        databaseEnabled: true,
-        cacheEnabled: true,
-        thirdPartyCookiesEnabled: true,
-        mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
-        applicationNameForUserAgent: _isTv
-            ? '${AppConfig.userAgentSuffix} PrimeshowsTV'
-            : AppConfig.userAgentSuffix,
-        transparentBackground: true,
-        supportZoom: false,
-        builtInZoomControls: false,
-        displayZoomControls: false,
-        useWideViewPort: true,
-        loadWithOverviewMode: true,
-        verticalScrollBarEnabled: false,
-        horizontalScrollBarEnabled: false,
-        allowsBackForwardNavigationGestures: true,
-        allowsLinkPreview: false,
-        disableDefaultErrorPage: true,
-        safeBrowsingEnabled: true,
-      );
+    isInspectable: kDebugMode,
+    javaScriptEnabled: true,
+    javaScriptCanOpenWindowsAutomatically: false,
+    supportMultipleWindows: true,
+    useShouldOverrideUrlLoading: true,
+    useOnRenderProcessGone: true,
+    mediaPlaybackRequiresUserGesture: false,
+    allowsInlineMediaPlayback: true,
+    allowsPictureInPictureMediaPlayback: true,
+    allowsAirPlayForMediaPlayback: true,
+    iframeAllowFullscreen: true,
+    domStorageEnabled: true,
+    databaseEnabled: true,
+    cacheEnabled: true,
+    thirdPartyCookiesEnabled: !_applied.thirdParty,
+    contentBlockers: _applied.ads ? AdBlock.blockers : const [],
+    preferredContentMode: _applied.desktop
+        ? UserPreferredContentMode.DESKTOP
+        : UserPreferredContentMode.RECOMMENDED,
+    textZoom: _isAndroid ? _applied.zoom : null,
+    pageZoom: _isIOS ? _applied.zoom / 100 : null,
+    mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+    applicationNameForUserAgent: _isTv
+        ? '${AppConfig.userAgentSuffix} PrimeshowsTV'
+        : AppConfig.userAgentSuffix,
+    transparentBackground: true,
+    supportZoom: false,
+    builtInZoomControls: false,
+    displayZoomControls: false,
+    useWideViewPort: true,
+    loadWithOverviewMode: true,
+    verticalScrollBarEnabled: false,
+    horizontalScrollBarEnabled: false,
+    allowsBackForwardNavigationGestures: true,
+    allowsLinkPreview: false,
+    disableDefaultErrorPage: true,
+    safeBrowsingEnabled: true,
+  );
 
   Widget _buildWebView() {
     return InAppWebView(
@@ -716,6 +1308,11 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           source: _documentStartJs(tv: _isTv),
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         ),
+        if (!_isPrimeshows)
+          UserScript(
+            source: SiteNavJs.source(hideSiteBar: _nav.hideSiteBar),
+            injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
+          ),
         if (_isTv)
           UserScript(
             source: _tvNavigationJs,
@@ -723,6 +1320,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           ),
       ]),
       pullToRefreshController: _pullToRefresh,
+      findInteractionController: _find,
       onWebViewCreated: (controller) {
         _controller = controller;
         if (_isTv) _addTvJavaScriptHandlers(controller);
@@ -746,6 +1344,10 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           _rootHistoryIndex = history?.currentIndex;
         }
         _hideSplash();
+        if (!_loadFailed) {
+          _scanSiteNav();
+          _readLogo();
+        }
       },
       onProgressChanged: (controller, progress) {
         if (progress == 100) _pullToRefresh?.endRefreshing();
@@ -822,21 +1424,118 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               color: LbColors.mauve,
             ),
           ),
+        if (_findOpen && !_isFullscreen)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: FindBar(
+              current: _findCurrent,
+              total: _findTotal,
+              onSearch: (text) {
+                if (text.isEmpty) {
+                  _find.clearMatches().catchError((_) {});
+                  setState(() => _findTotal = _findCurrent = 0);
+                } else {
+                  _find.findAll(find: text).catchError((_) {});
+                }
+              },
+              onNext: (forward) =>
+                  _find.findNext(forward: forward).catchError((_) {}),
+              onClose: _closeFind,
+            ),
+          ),
+        Positioned(
+          top: _findOpen ? 64 : LbSpace.xs,
+          left: LbSpace.sm,
+          right: LbSpace.sm,
+          child: AnimatedSwitcher(
+            duration: LbMotion.base,
+            child: _blocked == null || _isFullscreen
+                ? const SizedBox.shrink()
+                : Center(
+                    key: ValueKey(_blocked!.url),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: _isTv ? 640 : 480),
+                      child: Focus(
+                        focusNode: _bannerFocus,
+                        skipTraversal: true,
+                        child: FocusTraversalGroup(
+                          child: RedirectBanner(
+                            siteName: widget.site.name,
+                            host: _blocked!.host,
+                            onAllowOnce: () => _allowBlocked(always: false),
+                            onAlwaysAllow: () => _allowBlocked(always: true),
+                            onDismiss: _dismissBlocked,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildPhoneLayout() {
+    // Tablets: a rail of the other links beside the site.
+    final wide = MediaQuery.sizeOf(context).width >= 840;
     return Scaffold(
       backgroundColor: LbColors.midnight,
       body: SafeArea(
         top: !_isFullscreen,
         bottom: false,
-        child: _buildWebArea(),
+        child: Row(
+          children: [
+            // Hidden (not removed) so the WebView keeps its place.
+            Visibility(
+              visible: wide && !_isFullscreen,
+              child: LinkRail(
+                current: widget.site,
+                onLobby: _exitToSites,
+                onSelect: _switchTo,
+              ),
+            ),
+            Expanded(child: _buildWebArea()),
+          ],
+        ),
       ),
       bottomNavigationBar: _isFullscreen
           ? null
-          : AppBottomBar(tabs: _tabs, currentIndex: _selectedTab, onTap: _onTabTap),
+          : _tourStep(
+              key: _tourBar,
+              step: 1,
+              total: 2,
+              title: 'Move around the site',
+              body: _isPrimeshows
+                  ? 'These buttons open the main parts of Primeshows.'
+                  : 'These buttons open the main parts of this site. '
+                        'Change them from More, then Edit tabs.',
+              radius: 0,
+              padding: EdgeInsets.zero,
+              child: AppBottomBar(
+                tabs: _tabs,
+                currentIndex: _selectedTab,
+                onTap: _onTabTap,
+                wrapItem: (i, item) => i != _moreTabIndex
+                    ? item
+                    : _tourStep(
+                        key: _tourMore,
+                        step: 2,
+                        total: 2,
+                        title: 'More options',
+                        body: _isPrimeshows
+                            ? "Go back to the Lobby, share or copy this page's "
+                                  'address, or open it in your browser.'
+                            : 'Go back to the Lobby, edit these tabs, share '
+                                  "this page's address, or open it in your "
+                                  'browser.',
+                        padding: EdgeInsets.zero,
+                        child: item,
+                      ),
+              ),
+            ),
     );
   }
 
@@ -850,13 +1549,26 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           // keeps its place in the tree.
           Visibility(
             visible: !_isFullscreen,
-            child: TvNavRail(
-              site: widget.site,
-              entries: [for (final t in _tvItems) TvRailEntry(t.label, t.icon)],
-              focusNodes: _railNodes,
-              selectedIndex: selected,
-              onSelect: _onTvRailSelect,
-              onExit: () => _webFocus.requestFocus(),
+            child: _tourStep(
+              key: _tourRail,
+              step: 1,
+              total: 1,
+              title: 'The side menu',
+              body:
+                  'Press Left on your remote to open this menu. '
+                  'Choose Lobby to go back to your links.',
+              radius: 0,
+              padding: EdgeInsets.zero,
+              child: TvNavRail(
+                site: widget.site,
+                entries: [
+                  for (final t in _tvItems) TvRailEntry(t.label, t.icon),
+                ],
+                focusNodes: _railNodes,
+                selectedIndex: selected,
+                onSelect: _onTvRailSelect,
+                onExit: () => _webFocus.requestFocus(),
+              ),
             ),
           ),
           Expanded(
@@ -889,6 +1601,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               child: SplashOverlay(
                 visible: _showSplash,
                 site: widget.site,
+                progress: _progress,
               ),
             ),
           ],
@@ -909,6 +1622,16 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   Future<void> _onTvRailSelect(int index) async {
     final item = _tvItems[index];
+    switch (item.special) {
+      case _TvSpecial.textSize:
+        await _openTextSize();
+        return;
+      case _TvSpecial.clearData:
+        await _clearSiteData();
+        return;
+      case null:
+        break;
+    }
     final action = item.action;
     if (action == null) {
       _exitToSites(); // "My websites"
@@ -962,12 +1685,12 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     final String? dir = key == LogicalKeyboardKey.arrowUp
         ? 'up'
         : key == LogicalKeyboardKey.arrowDown
-            ? 'down'
-            : key == LogicalKeyboardKey.arrowLeft
-                ? 'left'
-                : key == LogicalKeyboardKey.arrowRight
-                    ? 'right'
-                    : null;
+        ? 'down'
+        : key == LogicalKeyboardKey.arrowLeft
+        ? 'left'
+        : key == LogicalKeyboardKey.arrowRight
+        ? 'right'
+        : null;
     if (dir != null) {
       if (isDown) _tvNavigate(dir);
       return KeyEventResult.handled;
@@ -981,15 +1704,16 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
 
-    final String? media = key == LogicalKeyboardKey.mediaPlayPause ||
+    final String? media =
+        key == LogicalKeyboardKey.mediaPlayPause ||
             key == LogicalKeyboardKey.mediaPlay ||
             key == LogicalKeyboardKey.mediaPause
         ? 'toggle'
         : key == LogicalKeyboardKey.mediaFastForward
-            ? 'ff'
-            : key == LogicalKeyboardKey.mediaRewind
-                ? 'rw'
-                : null;
+        ? 'ff'
+        : key == LogicalKeyboardKey.mediaRewind
+        ? 'rw'
+        : null;
     if (media != null) {
       if (event is KeyDownEvent) {
         _controller?.evaluateJavascript(
@@ -1056,7 +1780,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   /// Runs before the page's own scripts: marks the page as running in the
   /// app (`html.in-app`) and injects [AppConfig.injectedCss].
-  static String _documentStartJs({required bool tv}) => '''
+  static String _documentStartJs({required bool tv}) =>
+      '''
 (function () {
   var css = ${jsonEncode(AppConfig.injectedCss)};
   var classes = ${tv ? "['in-app', 'in-tv']" : "['in-app']"};
@@ -1087,7 +1812,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   /// Android TV: moves a highlight between links/buttons with the remote's
   /// arrow keys ("spatial navigation") and activates it with OK.
   /// Written in ES5 so it also runs on older TV WebViews.
-  static final String _tvNavigationJs = r'''
+  static final String _tvNavigationJs =
+      r'''
 (function () {
   if (window.__tvNav) return;
   var COLOR = '__COLOR__';
@@ -1307,9 +2033,11 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     }
   }, true);
 })();
-'''.replaceAll('__COLOR__', AppConfig.tvFocusColor);
+'''
+          .replaceAll('__COLOR__', AppConfig.tvFocusColor);
 
-  static String _spaNavigateJs(String path) => '''
+  static String _spaNavigateJs(String path) =>
+      '''
 (function (p) {
   try {
     var full = location.origin + p;
@@ -1342,13 +2070,21 @@ if (document.fullscreenElement && document.exitFullscreen) {
 ''';
 }
 
-/// An entry of the TV side menu. `action == null` means "My websites".
+/// What the WebView was last set up with.
+typedef _Applied = ({bool ads, bool thirdParty, bool desktop, int zoom});
+
+/// TV menu entries that aren't site pages.
+enum _TvSpecial { textSize, clearData }
+
+/// An entry of the TV side menu. `action == null` (and no [special]) means
+/// "My websites".
 class _TvItem {
-  const _TvItem(this.label, this.icon, this.action, {this.link});
+  const _TvItem(this.label, this.icon, this.action, {this.link, this.special});
 
   final String label;
   final IconData icon;
   final TabAction? action;
+  final _TvSpecial? special;
 
   /// Primeshows page for [TabAction.open].
   final MenuLink? link;

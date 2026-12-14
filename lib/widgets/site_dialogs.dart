@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../models/site_settings.dart';
+import '../services/privacy_store.dart';
 import '../services/site_store.dart';
 import '../utils/app_device.dart';
 
@@ -30,7 +32,7 @@ Future<bool> showSiteEditor(
       builder: (_) => Dialog(
         insetPadding: const EdgeInsets.all(LbSpace.xxl),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
+          constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(
               LbSpace.lg,
@@ -110,14 +112,54 @@ class _SiteEditorState extends State<_SiteEditor> {
   final _formKey = GlobalKey<FormState>();
   String? _urlError;
   bool _saving = false;
+  late String? _folder = widget.existing?.folder;
+  bool _adsTouched = false;
+  late SiteSettings _settings = widget.existing == null
+      ? const SiteSettings()
+      : PrivacyStore.instance.settingsFor(widget.existing!);
+
+  /// What the address field holds, as a link (for the preview card).
+  SavedSite? _preview;
 
   bool get _isEdit => widget.existing != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _url.addListener(_updatePreview);
+    _name.addListener(_updatePreview);
+    _updatePreview();
+  }
+
+  void _updatePreview() {
+    final normalized = SiteStore.normalizeUrl(_url.text);
+    final next = normalized == null
+        ? null
+        : SavedSite(
+            id: widget.existing?.id ?? 'preview',
+            name: _name.text.trim().isEmpty
+                ? SiteStore.defaultNameFor(normalized)
+                : _name.text.trim(),
+            url: normalized,
+          );
+    if (next != _preview) setState(() => _preview = next);
+  }
 
   @override
   void dispose() {
     _name.dispose();
     _url.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickFolder() async {
+    final picked = await showFolderPicker(
+      context,
+      folders: widget.store.folders,
+      current: _folder,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _folder = picked.isEmpty ? null : picked);
   }
 
   Future<void> _save() async {
@@ -131,13 +173,29 @@ class _SiteEditorState extends State<_SiteEditor> {
             widget.existing!.id,
             name: _name.text,
             url: _url.text,
+            folder: _folder,
           )
-        : await widget.store.add(name: _name.text, url: _url.text);
+        : await widget.store.add(
+            name: _name.text,
+            url: _url.text,
+            folder: _folder,
+          );
     if (!mounted) return;
     setState(() => _saving = false);
 
     switch (result) {
       case SiteSaveResult.saved:
+        final id = _isEdit ? widget.existing!.id : widget.store.lastAdded?.id;
+        if (id != null) {
+          final site = widget.store.byId(id);
+          // A new Primeshows link keeps its ads unless the user changed it.
+          var s = _settings;
+          if (!_isEdit && site != null && site.isPrimeshows && !_adsTouched) {
+            s = s.copyWith(blockAds: false);
+          }
+          await PrivacyStore.instance.saveSettings(id, s);
+        }
+        if (!mounted) return;
         Navigator.pop(context, true);
       case SiteSaveResult.invalidUrl:
         setState(
@@ -200,6 +258,10 @@ class _SiteEditorState extends State<_SiteEditor> {
                   },
                 ),
               ),
+              if (_preview != null) ...[
+                const SizedBox(height: LbSpace.sm),
+                _PreviewCard(site: _preview!),
+              ],
               const SizedBox(height: LbSpace.lg),
               const _FieldLabel('Name (optional)'),
               const SizedBox(height: LbSpace.xs),
@@ -219,12 +281,258 @@ class _SiteEditorState extends State<_SiteEditor> {
                   onFieldSubmitted: (_) => _save(),
                 ),
               ),
+              const SizedBox(height: LbSpace.sm),
+              LbGroup(
+                children: [
+                  LbRow(
+                    icon: Icons.folder_outlined,
+                    title: 'Folder',
+                    value: _folder ?? 'None',
+                    onTap: _pickFolder,
+                  ),
+                ],
+              ),
+              const LbGroupLabel('Sign-in'),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Stay signed in')),
+                    ButtonSegment(value: false, label: Text('Private session')),
+                  ],
+                  selected: {_settings.keepSignedIn},
+                  onSelectionChanged: (s) => setState(
+                    () => _settings = _settings.copyWith(keepSignedIn: s.first),
+                  ),
+                ),
+              ),
               const SizedBox(height: LbSpace.xs),
-              Text('Saved on this device.', style: LbType.caption),
+              Text(
+                _settings.keepSignedIn
+                    ? 'Cookies stay on this device and are never synced.'
+                    : "This site's cookies and data are deleted when you "
+                          'leave it.',
+                style: LbType.caption,
+              ),
+              const LbGroupLabel('Protection'),
+              LbGroup(
+                children: [
+                  LbSwitchRow(
+                    icon: Icons.shield_outlined,
+                    title: 'Block ads and trackers',
+                    value: _settings.blockAds,
+                    onChanged: (v) => setState(() {
+                      _adsTouched = true;
+                      _settings = _settings.copyWith(blockAds: v);
+                    }),
+                  ),
+                  LbSwitchRow(
+                    icon: Icons.alt_route_rounded,
+                    title: 'Block redirects to other sites',
+                    value: _settings.blockRedirects,
+                    onChanged: (v) => setState(
+                      () => _settings = _settings.copyWith(blockRedirects: v),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The link as it will look: tile, name, address and whether the
+/// connection is secure.
+class _PreviewCard extends StatelessWidget {
+  const _PreviewCard({required this.site});
+
+  final SavedSite site;
+
+  @override
+  Widget build(BuildContext context) {
+    final secure = site.isSecure;
+    return Container(
+      padding: const EdgeInsets.all(LbSpace.sm),
+      decoration: BoxDecoration(
+        color: LbColors.card,
+        borderRadius: BorderRadius.circular(LbRadius.xl),
+      ),
+      child: Row(
+        children: [
+          LbSiteTile(
+            name: site.name,
+            domain: site.domain,
+            isPrimeshows: site.isPrimeshows,
+            size: LbSize.tileMedium,
+          ),
+          const SizedBox(width: LbSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  site.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LbType.bodyStrong,
+                ),
+                Text(
+                  site.domain,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LbType.caption,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: LbSpace.xs,
+              vertical: 3,
+            ),
+            decoration: BoxDecoration(
+              color: secure ? LbColors.allowedBg : LbColors.dangerBg,
+              borderRadius: BorderRadius.circular(LbRadius.sm),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  secure ? Icons.lock_rounded : Icons.lock_open_rounded,
+                  size: 12,
+                  color: secure ? LbColors.allowed : LbColors.danger,
+                ),
+                const SizedBox(width: LbSpace.xxs),
+                Text(
+                  secure ? 'Secure' : 'Not secure',
+                  style: LbType.tiny.copyWith(
+                    color: secure ? LbColors.allowed : LbColors.danger,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Choose a folder, or make a new one. Returns the name, '' for no
+/// folder, or null when cancelled.
+Future<String?> showFolderPicker(
+  BuildContext context, {
+  required List<String> folders,
+  String? current,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (context) => _FolderPicker(folders: folders, current: current),
+  );
+}
+
+class _FolderPicker extends StatefulWidget {
+  const _FolderPicker({required this.folders, this.current});
+
+  final List<String> folders;
+  final String? current;
+
+  @override
+  State<_FolderPicker> createState() => _FolderPickerState();
+}
+
+class _FolderPickerState extends State<_FolderPicker> {
+  final TextEditingController _new = TextEditingController();
+
+  @override
+  void dispose() {
+    _new.dispose();
+    super.dispose();
+  }
+
+  void _addNew() {
+    final name = SiteStore.cleanFolder(_new.text);
+    if (name != null) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget choice(String label, String value) {
+      final selected = (widget.current ?? '') == value;
+      return LbRow(
+        title: label,
+        trailing: LbRowTrailing.none,
+        autofocus: selected,
+        leading: Icon(
+          selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+          size: 20,
+          color: selected ? LbColors.mauve : LbColors.chevron,
+        ),
+        onTap: () => Navigator.pop(context, value),
+      );
+    }
+
+    return AlertDialog(
+      title: const Text('Folder'),
+      contentPadding: const EdgeInsets.fromLTRB(
+        LbSpace.lg,
+        LbSpace.md,
+        LbSpace.lg,
+        0,
+      ),
+      content: SizedBox(
+        width: 400,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LbGroup(
+                children: [
+                  choice('None', ''),
+                  for (final f in widget.folders) choice(f, f),
+                ],
+              ),
+              const SizedBox(height: LbSpace.md),
+              Semantics(
+                label: 'New folder',
+                child: TextField(
+                  controller: _new,
+                  textCapitalization: TextCapitalization.words,
+                  maxLength: 24,
+                  style: LbType.input,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addNew(),
+                  decoration: InputDecoration(
+                    hintText: 'New folder',
+                    counterText: '',
+                    prefixIcon: const Icon(
+                      Icons.create_new_folder_outlined,
+                      size: 20,
+                    ),
+                    suffixIcon: IconButton(
+                      tooltip: 'Add folder',
+                      onPressed: _addNew,
+                      icon: const Icon(Icons.check_rounded),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+      ],
     );
   }
 }

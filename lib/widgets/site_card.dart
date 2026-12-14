@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:shimmer/shimmer.dart';
 
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../services/privacy_store.dart';
+import '../services/site_icons.dart';
 
 /// The square icon of a saved site.
 class SiteAvatar extends StatelessWidget {
@@ -10,19 +13,80 @@ class SiteAvatar extends StatelessWidget {
     required this.site,
     this.size = LbSize.tileSmall,
     this.elevated = false,
+    this.badge,
   });
 
   final SavedSite site;
   final double size;
   final bool elevated;
 
+  /// A small Midnight badge at the bottom right (private session).
+  final IconData? badge;
+
   @override
-  Widget build(BuildContext context) => LbSiteTile(
-    name: site.name,
-    domain: site.domain,
-    isPrimeshows: site.isPrimeshows,
-    size: size,
-    elevated: elevated,
+  Widget build(BuildContext context) {
+    final b = badge;
+    if (b == null) return _avatar();
+    final d = (size * 0.36).clamp(16.0, 24.0);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          _avatar(),
+          Positioned(
+            right: -d * 0.2,
+            bottom: -d * 0.2,
+            child: Container(
+              width: d,
+              height: d,
+              decoration: BoxDecoration(
+                color: LbColors.midnight,
+                shape: BoxShape.circle,
+                border: Border.all(color: LbColors.page, width: 2),
+              ),
+              child: Icon(b, size: d * 0.55, color: LbColors.cream),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _avatar() => ListenableBuilder(
+    listenable: SiteIcons.instance,
+    builder: (context, _) {
+      final icons = SiteIcons.instance;
+      final logo = icons.of(site);
+      // While the logo is read for the first time: a shimmering skeleton
+      // tile at the final size (still under reduced motion).
+      if (logo == null && icons.isLoading(site)) {
+        return ExcludeSemantics(
+          child: Shimmer.fromColors(
+            baseColor: LbColors.segmentTrack,
+            highlightColor: LbColors.card,
+            enabled: !MediaQuery.disableAnimationsOf(context),
+            child: Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: LbColors.segmentTrack,
+                borderRadius: BorderRadius.circular(LbRadius.tile(size)),
+              ),
+            ),
+          ),
+        );
+      }
+      return LbSiteTile(
+        name: site.name,
+        domain: site.domain,
+        isPrimeshows: site.isPrimeshows,
+        size: size,
+        elevated: elevated,
+        logo: logo,
+      );
+    },
   );
 }
 
@@ -33,17 +97,19 @@ String displayUrl(String url) {
   return s;
 }
 
-/// The ⋮ button with Update and Delete.
+/// The ⋮ button with Pin, Update and Delete.
 class _SiteMenuButton extends StatelessWidget {
   const _SiteMenuButton({
     required this.site,
     required this.onEdit,
     required this.onDelete,
+    this.onTogglePin,
   });
 
   final SavedSite site;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onTogglePin;
 
   @override
   Widget build(BuildContext context) {
@@ -51,10 +117,28 @@ class _SiteMenuButton extends StatelessWidget {
       tooltip: 'Options for ${site.name}',
       position: PopupMenuPosition.under,
       onSelected: (value) {
+        if (value == 'pin') onTogglePin?.call();
         if (value == 'edit') onEdit();
         if (value == 'delete') onDelete();
       },
       itemBuilder: (context) => [
+        if (onTogglePin != null)
+          PopupMenuItem(
+            value: 'pin',
+            child: Row(
+              children: [
+                Icon(
+                  site.pinned
+                      ? Icons.push_pin_rounded
+                      : Icons.push_pin_outlined,
+                  color: LbColors.text,
+                  size: 20,
+                ),
+                const SizedBox(width: LbSpace.sm),
+                Text(site.pinned ? 'Unpin' : 'Pin', style: LbType.body),
+              ],
+            ),
+          ),
         PopupMenuItem(
           value: 'edit',
           child: Row(
@@ -101,6 +185,8 @@ class SiteRow extends StatelessWidget {
     required this.onOpen,
     required this.onEdit,
     required this.onDelete,
+    this.onTogglePin,
+    this.subtitle,
     this.autofocus = false,
   });
 
@@ -108,6 +194,10 @@ class SiteRow extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onTogglePin;
+
+  /// Replaces the address line ("daybook.example.com · 2 min ago").
+  final String? subtitle;
   final bool autofocus;
 
   @override
@@ -119,7 +209,7 @@ class SiteRow extends StatelessWidget {
           Expanded(
             child: Semantics(
               button: true,
-              label: 'Open ${site.name}, ${site.domain}',
+              label: 'Open ${site.name}, ${subtitle ?? site.domain}',
               excludeSemantics: true,
               child: InkWell(
                 autofocus: autofocus,
@@ -128,7 +218,7 @@ class SiteRow extends StatelessWidget {
                   padding: const EdgeInsets.only(left: 14),
                   child: Row(
                     children: [
-                      SiteAvatar(site: site),
+                      SiteAvatar(site: site, badge: privateBadgeOf(site)),
                       const SizedBox(width: LbSpace.sm),
                       Expanded(
                         child: Column(
@@ -143,7 +233,7 @@ class SiteRow extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              displayUrl(site.url),
+                              subtitle ?? displayUrl(site.url),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: LbType.caption,
@@ -163,6 +253,7 @@ class SiteRow extends StatelessWidget {
               site: site,
               onEdit: onEdit,
               onDelete: onDelete,
+              onTogglePin: onTogglePin,
             ),
           ),
         ],
@@ -180,6 +271,8 @@ class SiteTvTile extends StatefulWidget {
     required this.onOpen,
     required this.onEdit,
     required this.onDelete,
+    this.onTogglePin,
+    this.subtitle,
     this.autofocus = false,
   });
 
@@ -187,6 +280,10 @@ class SiteTvTile extends StatefulWidget {
   final VoidCallback onOpen;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onTogglePin;
+
+  /// Replaces the address line ("Private session", "Desktop site").
+  final String? subtitle;
   final bool autofocus;
 
   @override
@@ -226,13 +323,18 @@ class _SiteTvTileState extends State<SiteTvTile> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SiteAvatar(site: site, size: LbSize.tileMedium),
+                    SiteAvatar(
+                      site: site,
+                      size: LbSize.tileMedium,
+                      badge: privateBadgeOf(site),
+                    ),
                     const Spacer(),
                     // Reachable with the remote: Right from the tile.
                     _SiteMenuButton(
                       site: site,
                       onEdit: widget.onEdit,
                       onDelete: widget.onDelete,
+                      onTogglePin: widget.onTogglePin,
                     ),
                   ],
                 ),
@@ -247,7 +349,7 @@ class _SiteTvTileState extends State<SiteTvTile> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      displayUrl(site.url),
+                      widget.subtitle ?? displayUrl(site.url),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: LbType.caption.copyWith(
@@ -265,6 +367,145 @@ class _SiteTvTileState extends State<SiteTvTile> {
       ),
     );
   }
+}
+
+/// The private-session badge, or null.
+IconData? privateBadgeOf(SavedSite site) =>
+    PrivacyStore.instance.settingsFor(site).keepSignedIn
+    ? null
+    : Icons.visibility_off_rounded;
+
+/// A pinned link in the Lobby's grid: its tile and name. Long-press for
+/// Unpin, Update and Delete.
+class PinnedTile extends StatelessWidget {
+  const PinnedTile({
+    super.key,
+    required this.site,
+    required this.onOpen,
+    required this.onOptions,
+    this.autofocus = false,
+  });
+
+  final SavedSite site;
+  final VoidCallback onOpen;
+  final VoidCallback onOptions;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Open ${site.name}',
+      hint: 'Long-press for options',
+      excludeSemantics: true,
+      child: InkWell(
+        autofocus: autofocus,
+        onTap: onOpen,
+        onLongPress: onOptions,
+        borderRadius: BorderRadius.circular(LbRadius.lg),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: LbSpace.xxs),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SiteAvatar(
+                site: site,
+                size: 56,
+                elevated: true,
+                badge: privateBadgeOf(site),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                site.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: LbType.caption.copyWith(color: LbColors.textStrong),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unpin / Update / Delete for a pinned tile, as a sheet.
+Future<void> showLinkOptions(
+  BuildContext context, {
+  required SavedSite site,
+  required VoidCallback onTogglePin,
+  required VoidCallback onEdit,
+  required VoidCallback onDelete,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheet) {
+      void run(VoidCallback action) {
+        Navigator.pop(sheet);
+        action();
+      }
+
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            LbSpace.page,
+            0,
+            LbSpace.page,
+            LbSpace.md,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  SiteAvatar(site: site, size: LbSize.tileMedium),
+                  const SizedBox(width: LbSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(site.name, style: LbType.bodyStrong),
+                        Text(site.domain, style: LbType.caption),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: LbSpace.md),
+              LbGroup(
+                children: [
+                  LbRow(
+                    icon: site.pinned
+                        ? Icons.push_pin_rounded
+                        : Icons.push_pin_outlined,
+                    title: site.pinned ? 'Unpin' : 'Pin',
+                    trailing: LbRowTrailing.none,
+                    onTap: () => run(onTogglePin),
+                  ),
+                  LbRow(
+                    icon: Icons.edit_outlined,
+                    title: 'Update',
+                    trailing: LbRowTrailing.none,
+                    onTap: () => run(onEdit),
+                  ),
+                  LbRow(
+                    icon: Icons.delete_outline_rounded,
+                    title: 'Delete',
+                    danger: true,
+                    trailing: LbRowTrailing.none,
+                    onTap: () => run(onDelete),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }
 
 /// "Add a link" tile on TV (no floating button there): Midnight card with a

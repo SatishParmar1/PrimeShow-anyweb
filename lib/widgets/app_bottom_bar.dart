@@ -11,13 +11,19 @@ class AppBottomBar extends StatelessWidget {
     required this.tabs,
     required this.currentIndex,
     required this.onTap,
+    this.wrapItem,
   });
 
   final List<AppTab> tabs;
 
+  /// Wraps the tab at an index, e.g. to make it a step of a tour.
+  final Widget Function(int index, Widget item)? wrapItem;
+
   /// Index into [tabs], or -1 when no tab matches the current page.
   final int currentIndex;
   final ValueChanged<int> onTap;
+
+  Widget _wrap(int i, Widget item) => wrapItem?.call(i, item) ?? item;
 
   @override
   Widget build(BuildContext context) {
@@ -34,13 +40,16 @@ class AppBottomBar extends StatelessWidget {
           children: [
             for (var i = 0; i < tabs.length; i++)
               Expanded(
-                child: _TabItem(
-                  tab: tabs[i],
-                  selected: i == currentIndex,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    onTap(i);
-                  },
+                child: _wrap(
+                  i,
+                  _TabItem(
+                    tab: tabs[i],
+                    selected: i == currentIndex,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onTap(i);
+                    },
+                  ),
                 ),
               ),
           ],

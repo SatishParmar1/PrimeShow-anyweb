@@ -17,6 +17,10 @@ dependencies:
   share_plus: ^11.0.0            # native share sheet
   app_links: ^6.4.0              # deep links (primeshows.org links open in the app)
   shared_preferences: ^2.3.3     # saved websites (stored on the device)
+  showcaseview: 5.1.0
+  animate_do: 5.4.1
+  flutter_svg: ^2.3.0
+  shimmer: ^3.0.0
 
 dev_dependencies:
   flutter_test:

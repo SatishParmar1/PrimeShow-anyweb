@@ -7,7 +7,13 @@ import 'package:flutter/services.dart';
 
 import 'config/app_config.dart';
 import 'design/design.dart';
+import 'screens/intro_screen.dart';
 import 'screens/sites_home.dart';
+import 'services/first_run.dart';
+import 'services/privacy_store.dart';
+import 'services/site_data.dart';
+import 'services/site_icons.dart';
+import 'services/site_nav_store.dart';
 import 'utils/app_device.dart';
 import 'utils/link_handler.dart';
 
@@ -15,6 +21,13 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await AppDevice.init();
+  await FirstRun.init();
+  await SiteNavStore.init();
+  await SiteIcons.instance.init();
+  await PrivacyStore.instance.init();
+  // "Delete cookies when the app closes": also done here, in case the app
+  // was closed without warning last time.
+  if (PrivacyStore.instance.clearCookiesOnClose) unawaited(SiteData.clearAll());
   _registerFontLicences();
 
   // TVs are always landscape – never lock them to portrait.
@@ -75,7 +88,11 @@ class PrimeshowsApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         themeMode: ThemeMode.light,
         theme: LbTheme.light(),
-        home: SitesHome(initialUrl: initialUrl),
+        // First start: the intro pages. Opened from a link: straight to it
+        // (the intro then waits for the next normal start).
+        home: FirstRun.introSeen || initialUrl != null
+            ? SitesHome(initialUrl: initialUrl)
+            : const IntroScreen(),
       ),
     );
   }

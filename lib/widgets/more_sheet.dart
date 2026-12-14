@@ -12,13 +12,49 @@ enum MoreActionType {
   copyLink,
   openInBrowser,
   reload,
+  editTabs,
   clearCache,
+  back,
+  forward,
+  find,
+  textSize,
+  siteSettings,
+  toggleDesktop,
+  switchTo,
 }
 
 class MoreAction {
-  const MoreAction(this.type, [this.path]);
+  const MoreAction(this.type, [this.path, this.site]);
   final MoreActionType type;
   final String? path;
+
+  /// The link for [MoreActionType.switchTo].
+  final SavedSite? site;
+}
+
+/// What the shell menu shows about the open page.
+class ShellMenuInfo {
+  const ShellMenuInfo({
+    this.canGoBack = false,
+    this.canGoForward = false,
+    this.textZoom = 100,
+    this.desktopSite = false,
+    this.blocksAds = false,
+    this.redirectsStopped = 0,
+    this.cookieCount,
+    this.switchTo = const [],
+  });
+
+  final bool canGoBack;
+  final bool canGoForward;
+  final int textZoom;
+  final bool desktopSite;
+  final bool blocksAds;
+  final int redirectsStopped;
+  final int? cookieCount;
+
+  /// Other links to jump to (pinned and recently opened).
+  final List<SavedSite> switchTo;
 }
 
 /// Shows the shell menu (a Violet sheet drawn over the website) and returns
@@ -31,6 +67,8 @@ Future<MoreAction?> showMoreSheet(
   required String currentPath,
   required SavedSite site,
   List<MenuLink> links = const [],
+  bool canEditTabs = false,
+  ShellMenuInfo info = const ShellMenuInfo(),
 }) {
   return showModalBottomSheet<MoreAction>(
     context: context,
@@ -43,8 +81,13 @@ Future<MoreAction?> showMoreSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(LbRadius.xxl)),
     ),
-    builder: (context) =>
-        _MoreSheet(currentPath: currentPath, links: links, site: site),
+    builder: (context) => _MoreSheet(
+      currentPath: currentPath,
+      links: links,
+      site: site,
+      canEditTabs: canEditTabs,
+      info: info,
+    ),
   );
 }
 
@@ -53,16 +96,27 @@ class _MoreSheet extends StatelessWidget {
     required this.currentPath,
     required this.links,
     required this.site,
+    required this.info,
+    this.canEditTabs = false,
   });
 
   final String currentPath;
   final List<MenuLink> links;
   final SavedSite site;
+  final bool canEditTabs;
+  final ShellMenuInfo info;
 
   @override
   Widget build(BuildContext context) {
-    void pick(MoreActionType type, [String? path]) =>
-        Navigator.pop(context, MoreAction(type, path));
+    void pick(MoreActionType type, [String? path, SavedSite? other]) =>
+        Navigator.pop(context, MoreAction(type, path, other));
+    final cookies = info.cookieCount;
+    final status = [
+      if (info.blocksAds) 'Ads and trackers blocked',
+      if (info.redirectsStopped > 0)
+        '${info.redirectsStopped} '
+            '${info.redirectsStopped == 1 ? 'redirect' : 'redirects'} stopped',
+    ];
 
     return SafeArea(
       top: false,
@@ -96,15 +150,59 @@ class _MoreSheet extends StatelessWidget {
             _ToolGrid(
               children: [
                 _ToolTile(
-                  Icons.grid_view_rounded,
-                  'Lobby',
-                  () => pick(MoreActionType.sites),
-                  autofocus: links.isEmpty,
+                  Icons.chevron_left_rounded,
+                  'Back',
+                  info.canGoBack ? () => pick(MoreActionType.back) : null,
+                  autofocus: links.isEmpty && info.canGoBack,
+                ),
+                _ToolTile(
+                  Icons.chevron_right_rounded,
+                  'Forward',
+                  info.canGoForward ? () => pick(MoreActionType.forward) : null,
                 ),
                 _ToolTile(
                   Icons.refresh_rounded,
                   'Reload',
                   () => pick(MoreActionType.reload),
+                  autofocus: links.isEmpty && !info.canGoBack,
+                ),
+                _ToolTile(
+                  Icons.grid_view_rounded,
+                  'Lobby',
+                  () => pick(MoreActionType.sites),
+                ),
+              ],
+            ),
+            if (info.switchTo.isNotEmpty) ...[
+              const SizedBox(height: LbSpace.md),
+              const _SectionLabel('Switch to'),
+              const SizedBox(height: LbSpace.xs),
+              SizedBox(
+                height: 84,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final other in info.switchTo)
+                      _SwitchTile(
+                        site: other,
+                        onTap: () => pick(MoreActionType.switchTo, null, other),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: LbSpace.sm),
+            _ToolGrid(
+              children: [
+                _ToolTile(
+                  Icons.search_rounded,
+                  'Find',
+                  () => pick(MoreActionType.find),
+                ),
+                _ToolTile(
+                  Icons.format_size_rounded,
+                  'Text ${info.textZoom}%',
+                  () => pick(MoreActionType.textSize),
                 ),
                 _ToolTile(
                   Icons.ios_share_rounded,
@@ -142,6 +240,24 @@ class _MoreSheet extends StatelessWidget {
               radius: LbRadius.lg,
               children: [
                 _ActionRow(
+                  Icons.settings_outlined,
+                  'Site settings',
+                  () => pick(MoreActionType.siteSettings),
+                ),
+                LbSwitchRow(
+                  icon: Icons.desktop_windows_outlined,
+                  title: 'Request desktop site',
+                  value: info.desktopSite,
+                  onDark: true,
+                  onChanged: (_) => pick(MoreActionType.toggleDesktop),
+                ),
+                if (canEditTabs)
+                  _ActionRow(
+                    Icons.tune_rounded,
+                    'Edit tabs',
+                    () => pick(MoreActionType.editTabs),
+                  ),
+                _ActionRow(
                   Icons.open_in_new_rounded,
                   'Open in browser',
                   () => pick(MoreActionType.openInBrowser),
@@ -151,6 +267,25 @@ class _MoreSheet extends StatelessWidget {
                   Icons.cleaning_services_outlined,
                   'Clear cache',
                   () => pick(MoreActionType.clearCache),
+                ),
+              ],
+            ),
+            const SizedBox(height: LbSpace.sm),
+            LbGroup(
+              onDark: true,
+              radius: LbRadius.lg,
+              children: [
+                LbRow(
+                  onDark: true,
+                  icon: Icons.verified_user_outlined,
+                  iconColor: LbColors.allowedOnDark,
+                  title: status.isEmpty
+                      ? 'Protection is off for this site'
+                      : status.join(' · '),
+                  subtitle: cookies == null
+                      ? 'Manage'
+                      : '$cookies ${cookies == 1 ? 'cookie' : 'cookies'} · Manage',
+                  onTap: () => pick(MoreActionType.siteSettings),
                 ),
               ],
             ),
@@ -266,7 +401,9 @@ class _ToolTile extends StatefulWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+
+  /// Null shows the tile dimmed (Forward with no next page).
+  final VoidCallback? onTap;
   final bool autofocus;
   final bool selected;
 
@@ -287,34 +424,95 @@ class _ToolTileState extends State<_ToolTile> {
     );
     return Semantics(
       button: true,
+      enabled: widget.onTap != null,
       selected: widget.selected,
       label: widget.label,
       excludeSemantics: true,
-      child: Material(
-        color: widget.selected ? LbColors.plum : LbColors.onDarkFill,
-        shape: shape,
-        child: InkWell(
-          customBorder: shape,
-          autofocus: widget.autofocus,
-          onTap: widget.onTap,
-          onFocusChange: (f) => setState(() => _focused = f),
-          focusColor: Colors.transparent,
-          splashColor: LbColors.onDarkFill,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxs),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(widget.icon, color: LbColors.cream, size: 20),
-                const SizedBox(height: 6),
-                Text(
-                  widget.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: LbType.tiny.copyWith(color: LbColors.cream),
-                ),
-              ],
+      child: Opacity(
+        opacity: widget.onTap == null ? 0.38 : 1,
+        child: Material(
+          color: widget.selected ? LbColors.plum : LbColors.onDarkFill,
+          shape: shape,
+          child: InkWell(
+            customBorder: shape,
+            autofocus: widget.autofocus,
+            onTap: widget.onTap,
+            onFocusChange: (f) => setState(() => _focused = f),
+            focusColor: Colors.transparent,
+            splashColor: LbColors.onDarkFill,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxs),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(widget.icon, color: LbColors.cream, size: 20),
+                  const SizedBox(height: 6),
+                  Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: LbType.tiny.copyWith(color: LbColors.cream),
+                  ),
+                ],
+              ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Another link to jump to: its tile and name.
+class _SwitchTile extends StatefulWidget {
+  const _SwitchTile({required this.site, required this.onTap});
+
+  final SavedSite site;
+  final VoidCallback onTap;
+
+  @override
+  State<_SwitchTile> createState() => _SwitchTileState();
+}
+
+class _SwitchTileState extends State<_SwitchTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Switch to ${widget.site.name}',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: widget.onTap,
+        onFocusChange: (f) => setState(() => _focused = f),
+        focusColor: Colors.transparent,
+        borderRadius: BorderRadius.circular(LbRadius.lg),
+        child: SizedBox(
+          width: 76,
+          child: Column(
+            children: [
+              const SizedBox(height: LbSpace.xxs),
+              AnimatedContainer(
+                duration: LbMotion.focus,
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(LbRadius.lg),
+                  border: Border.all(
+                    color: _focused ? LbColors.rose : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
+                child: SiteAvatar(site: widget.site, size: LbSize.tileMedium),
+              ),
+              const SizedBox(height: LbSpace.xxs),
+              Text(
+                widget.site.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: LbType.tiny.copyWith(color: LbColors.onDarkSecondary),
+              ),
+            ],
           ),
         ),
       ),

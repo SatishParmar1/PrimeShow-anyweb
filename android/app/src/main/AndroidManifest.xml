@@ -8,13 +8,23 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.faketouch" android:required="false" />
 
+    <!-- Saved data survives a reinstall:
+         * allowBackup + the backup rules (res/xml): Android backs up the saved
+           links and intro/tour state to the user's Google account and restores
+           them when the app is installed again.
+         * hasFragileUserData (Android 10+): when the app is uninstalled, the
+           system offers to keep its data on the device for a later install. -->
     <application
         android:label="Primeshows"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/tv_banner"
         android:usesCleartextTraffic="true"
-        android:hardwareAccelerated="true">
+        android:hardwareAccelerated="true"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:hasFragileUserData="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
