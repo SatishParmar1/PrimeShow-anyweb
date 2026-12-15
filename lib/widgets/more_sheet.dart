@@ -376,13 +376,21 @@ class _ToolGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.count(
-      crossAxisCount: 4,
+    // As tall as a phone's tile (icon, gap, one line of label, room around
+    // them) on any width, so a wide sheet does not grow giant tiles.
+    final style = LbType.tiny;
+    final line =
+        MediaQuery.textScalerOf(context).scale(style.fontSize!) *
+        (style.height ?? 1.3);
+    return GridView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: LbSpace.xs,
-      crossAxisSpacing: LbSpace.xs,
-      childAspectRatio: 1.1,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        mainAxisSpacing: LbSpace.xs,
+        crossAxisSpacing: LbSpace.xs,
+        mainAxisExtent: 20 + 6 + line + 2 * LbSpace.lg,
+      ),
       children: children,
     );
   }

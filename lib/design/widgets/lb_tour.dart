@@ -40,8 +40,20 @@ class LbTourStep extends StatelessWidget {
   /// Room between [child] and the edge of the cut-out.
   final EdgeInsets padding;
 
+  /// Whether the screen's tour is still registered. While a screen closes its
+  /// tour goes first, and the step then shows [child] alone.
+  bool get _registered {
+    try {
+      ShowcaseView.getNamed(scope);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!_registered) return KeyedSubtree(key: showcaseKey, child: child);
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(radius),
     );
@@ -53,6 +65,9 @@ class LbTourStep extends StatelessWidget {
       targetPadding: padding,
       overlayColor: LbColors.midnight,
       overlayOpacity: 0.72,
+      // Tapping the highlighted item moves the tour on, like "Next".
+      onTargetClick: () => ShowcaseView.getNamed(scope).next(),
+      disposeOnTap: false,
       container: LbTourCard(
         title: title,
         body: body,

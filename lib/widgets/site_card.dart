@@ -391,6 +391,9 @@ class PinnedTile extends StatelessWidget {
   final VoidCallback onOptions;
   final bool autofocus;
 
+  /// The icon's side; the Lobby sizes its grid rows from it.
+  static const double iconSize = 56;
+
   @override
   Widget build(BuildContext context) {
     return Semantics(
@@ -410,7 +413,7 @@ class PinnedTile extends StatelessWidget {
             children: [
               SiteAvatar(
                 site: site,
-                size: 56,
+                size: iconSize,
                 elevated: true,
                 badge: privateBadgeOf(site),
               ),
@@ -441,6 +444,11 @@ Future<void> showLinkOptions(
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
+    // Scrolls on a short screen (a phone on its side) instead of clipping.
+    isScrollControlled: true,
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+    ),
     builder: (sheet) {
       void run(VoidCallback action) {
         Navigator.pop(sheet);
@@ -448,59 +456,61 @@ Future<void> showLinkOptions(
       }
 
       return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            LbSpace.page,
-            0,
-            LbSpace.page,
-            LbSpace.md,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  SiteAvatar(site: site, size: LbSize.tileMedium),
-                  const SizedBox(width: LbSpace.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(site.name, style: LbType.bodyStrong),
-                        Text(site.domain, style: LbType.caption),
-                      ],
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              LbSpace.page,
+              0,
+              LbSpace.page,
+              LbSpace.md,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    SiteAvatar(site: site, size: LbSize.tileMedium),
+                    const SizedBox(width: LbSpace.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(site.name, style: LbType.bodyStrong),
+                          Text(site.domain, style: LbType.caption),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: LbSpace.md),
-              LbGroup(
-                children: [
-                  LbRow(
-                    icon: site.pinned
-                        ? Icons.push_pin_rounded
-                        : Icons.push_pin_outlined,
-                    title: site.pinned ? 'Unpin' : 'Pin',
-                    trailing: LbRowTrailing.none,
-                    onTap: () => run(onTogglePin),
-                  ),
-                  LbRow(
-                    icon: Icons.edit_outlined,
-                    title: 'Update',
-                    trailing: LbRowTrailing.none,
-                    onTap: () => run(onEdit),
-                  ),
-                  LbRow(
-                    icon: Icons.delete_outline_rounded,
-                    title: 'Delete',
-                    danger: true,
-                    trailing: LbRowTrailing.none,
-                    onTap: () => run(onDelete),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+                const SizedBox(height: LbSpace.md),
+                LbGroup(
+                  children: [
+                    LbRow(
+                      icon: site.pinned
+                          ? Icons.push_pin_rounded
+                          : Icons.push_pin_outlined,
+                      title: site.pinned ? 'Unpin' : 'Pin',
+                      trailing: LbRowTrailing.none,
+                      onTap: () => run(onTogglePin),
+                    ),
+                    LbRow(
+                      icon: Icons.edit_outlined,
+                      title: 'Update',
+                      trailing: LbRowTrailing.none,
+                      onTap: () => run(onEdit),
+                    ),
+                    LbRow(
+                      icon: Icons.delete_outline_rounded,
+                      title: 'Delete',
+                      danger: true,
+                      trailing: LbRowTrailing.none,
+                      onTap: () => run(onDelete),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );

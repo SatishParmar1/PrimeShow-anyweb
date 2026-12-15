@@ -22,6 +22,7 @@ import '../services/site_nav_store.dart';
 import '../services/site_store.dart';
 import '../services/tour_runner.dart';
 import '../utils/ad_block.dart';
+import '../utils/ad_shield_js.dart';
 import '../utils/app_device.dart';
 import '../utils/link_handler.dart';
 import '../utils/site_nav_js.dart';
@@ -30,6 +31,8 @@ import '../widgets/link_rail.dart';
 import '../widgets/more_sheet.dart';
 import '../widgets/offline_view.dart';
 import '../widgets/page_tools.dart';
+import '../utils/sign_in.dart';
+import 'sign_in_screen.dart';
 import 'site_settings_screen.dart';
 import '../widgets/splash_overlay.dart';
 import '../widgets/tab_editor_sheet.dart';
@@ -87,6 +90,11 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   bool _markNextHomeAsRoot = false;
 
   DateTime? _lastUserNavigation;
+
+  /// Just back from a sign-in: the site may pass through its own sign-in
+  /// server before landing, so its redirects are followed for a moment.
+  DateTime? _signInGraceUntil;
+  bool _signInOpen = false;
 
   // ---- Privacy and page tools ----
   late SiteSettings _siteSettings = PrivacyStore.instance.settingsFor(
@@ -260,7 +268,12 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       _onConnectivityChanged,
     );
     PrivacyStore.instance.addListener(_onPrivacyChanged);
-    SiteStore.instance.markOpened(widget.site.id);
+    unawaited(SignInScreen.prepareAgent());
+    // After this frame: the Lobby below listens to the store, and telling it
+    // to rebuild while this page is being built breaks the widget tree.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      SiteStore.instance.markOpened(widget.site.id);
+    });
   }
 
   @override
@@ -453,7 +466,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   }) {
     return LbTourStep(
       showcaseKey: key,
-      scope: _tourScope,
+      scope: _tour.scope,
       title: title,
       body: body,
       step: step,
@@ -659,14 +672,27 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
         now.ads != before.ads ||
         now.desktop != before.desktop ||
         now.thirdParty != before.thirdParty;
-    _applySettings(c, reload: reload);
+    _applySettings(c, reload: reload, shield: now.ads != before.ads);
   }
+
+  /// Hides ad blocking from the page while ads are blocked.
+  static const String _adShieldGroup = 'adShield';
+  UserScript get _adShieldScript => UserScript(
+    groupName: _adShieldGroup,
+    source: AdShieldJs.source(),
+    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+  );
 
   Future<void> _applySettings(
     InAppWebViewController c, {
     required bool reload,
+    bool shield = false,
   }) async {
     try {
+      if (shield) {
+        await c.removeUserScriptsByGroupName(groupName: _adShieldGroup);
+        if (_applied.ads) await c.addUserScript(userScript: _adShieldScript);
+      }
       await c.setSettings(settings: _settings);
       if (reload) await c.reload();
     } catch (e) {
@@ -1196,10 +1222,21 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (_isInternal(uri)) return NavigationActionPolicy.ALLOW;
 
     if (LinkHandler.isWeb(uri)) {
+      // "Sign in with Google" and the like run in the app's sign-in sheet.
+      if (SignIn.isStart(uri)) {
+        unawaited(_openSignIn(uri));
+        return NavigationActionPolicy.CANCEL;
+      }
       // A site the user blocked never opens.
       if (_siteSettings.ruleFor(uri.host) == false) {
         _onRedirectBlocked(uri, quiet: true);
         return NavigationActionPolicy.CANCEL;
+      }
+      // Finishing a sign-in: follow the site's own redirects.
+      final grace = _signInGraceUntil;
+      if (!userInitiated && grace != null && DateTime.now().isBefore(grace)) {
+        _allowOnce.add(uri.host.toLowerCase());
+        return NavigationActionPolicy.ALLOW;
       }
       // A tapped link to another site opens in the browser.
       if (userInitiated) {
@@ -1221,13 +1258,59 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     return NavigationActionPolicy.CANCEL;
   }
 
+  /// Opens a sign-in page in the sign-in sheet. When the provider sends the
+  /// viewer back, that page opens here, signed in.
+  Future<void> _openSignIn(Uri uri) async {
+    if (_signInOpen || !mounted) return;
+    _signInOpen = true;
+    final back = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => SignInScreen(url: uri, ownsHost: widget.site.ownsHost),
+      ),
+    );
+    _signInOpen = false;
+    if (!mounted || back == null) return;
+    final target = Uri.tryParse(back);
+    if (target == null || !LinkHandler.isWeb(target)) return;
+    _signInGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+    if (!_ownsUri(target)) _allowOnce.add(target.host.toLowerCase());
+    _loadUrl(back);
+  }
+
+  /// A sign-in pop-up: the site's page talks to it and closes it itself.
+  bool _openSignInPopup(int windowId, Uri? uri) {
+    if (_signInOpen || !mounted) return false;
+    _signInOpen = true;
+    Navigator.of(context)
+        .push<String>(
+          MaterialPageRoute(
+            builder: (_) => SignInScreen(
+              url: uri,
+              windowId: windowId,
+              ownsHost: widget.site.ownsHost,
+            ),
+          ),
+        )
+        .whenComplete(() => _signInOpen = false);
+    return true;
+  }
+
   /// `target="_blank"` and `window.open`.
   Future<bool> _onCreateWindow(CreateWindowAction action) async {
     final url = action.request.url;
-    if (url == null) return false; // about:blank pop-unders → blocked
-    final raw = url.toString();
+    final raw = url?.toString() ?? '';
+    final tapped = action.hasGesture == true;
+    // A tapped blank pop-up may be a sign-in that sets its address next; the
+    // sheet closes it at once if it turns out to be anything else.
+    if (url == null || raw.isEmpty || raw == 'about:blank') {
+      return tapped && _openSignInPopup(action.windowId, null);
+    }
     final userInitiated = action.hasGesture ?? true;
     final uri = Uri.tryParse(raw);
+
+    if (uri != null && SignIn.isStart(uri)) {
+      return _openSignInPopup(action.windowId, uri);
+    }
 
     if (uri != null && _isInternal(uri)) {
       _loadUrl(raw); // our own pages open in the same view
@@ -1308,6 +1391,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
           source: _documentStartJs(tv: _isTv),
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         ),
+        if (_applied.ads) _adShieldScript,
         if (!_isPrimeshows)
           UserScript(
             source: SiteNavJs.source(hideSiteBar: _nav.hideSiteBar),
@@ -1483,8 +1567,11 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     final wide = MediaQuery.sizeOf(context).width >= 840;
     return Scaffold(
       backgroundColor: LbColors.midnight,
+      // Full-screen video fills the whole screen, beside the notch too.
       body: SafeArea(
         top: !_isFullscreen,
+        left: !_isFullscreen,
+        right: !_isFullscreen,
         bottom: false,
         child: Row(
           children: [

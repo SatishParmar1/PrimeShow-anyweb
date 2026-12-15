@@ -297,9 +297,29 @@ class _SiteEditorState extends State<_SiteEditor> {
                 width: double.infinity,
                 child: SegmentedButton<bool>(
                   showSelectedIcon: false,
+                  // Room around the words, which wrap centred when the text
+                  // is large or the screen narrow.
+                  style: SegmentedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: LbSpace.sm,
+                      vertical: LbSpace.xs,
+                    ),
+                  ),
                   segments: const [
-                    ButtonSegment(value: true, label: Text('Stay signed in')),
-                    ButtonSegment(value: false, label: Text('Private session')),
+                    ButtonSegment(
+                      value: true,
+                      label: Text(
+                        'Stay signed in',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      label: Text(
+                        'Private session',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   ],
                   selected: {_settings.keepSignedIn},
                   onSelectionChanged: (s) => setState(
@@ -546,6 +566,12 @@ class _FieldLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // Visual only: the field below carries the same words as its label.
-    return ExcludeSemantics(child: Text(text, style: LbType.label));
+    // Inset like LbGroupLabel, so every label on the sheet lines up.
+    return ExcludeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxs),
+        child: Text(text, style: LbType.label),
+      ),
+    );
   }
 }

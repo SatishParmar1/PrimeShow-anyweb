@@ -246,7 +246,7 @@ class AppConfig {
   static const String tvFocusColor = '#4C9BFF';
 
   // ---- CSS injected into every page ---------------------------------------
-  /// Use the `.in-app` class (added to <html>) to target the app only.
+  /// Use the `.in-app` class (added to `<html>`) to target the app only.
   static const String injectedCss = '''
 html { -webkit-tap-highlight-color: transparent; }
 html.in-app body { -webkit-touch-callout: none; }

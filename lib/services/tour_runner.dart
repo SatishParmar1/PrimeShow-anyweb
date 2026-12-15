@@ -5,11 +5,15 @@ import 'first_run.dart';
 
 /// Runs a screen's showcase tours, each one only once.
 ///
-/// Register in `initState`, [dispose] with the screen. When a tour ends
+/// Create with the screen's state, [dispose] with it. When a tour ends
 /// (finished or skipped) it is marked as seen and focus goes back to where it
 /// was, so a TV remote never loses its place.
+///
+/// Each runner registers its own [scope] (`name#n`): two copies of a screen
+/// can be alive at once (one opening while the other closes), and the one
+/// closing must not unregister the one opening.
 class TourRunner {
-  TourRunner(this.scope) {
+  TourRunner(String name) : scope = '$name#${_count++}' {
     final reduceMotion = WidgetsBinding
         .instance
         .platformDispatcher
@@ -27,20 +31,24 @@ class TourRunner {
     );
   }
 
+  static int _count = 0;
+
+  /// The showcase scope to give this screen's tour steps.
   final String scope;
   late final ShowcaseView view;
 
   String? _running;
+  bool _disposed = false;
   FocusNode? _focusBefore;
 
   bool get isRunning => _running != null;
 
   /// Starts [tour] over [steps] unless it has been seen or another tour is on.
   void start(String tour, List<GlobalKey> steps) {
-    if (_running != null || FirstRun.tourSeen(tour)) return;
+    if (_disposed || _running != null || FirstRun.tourSeen(tour)) return;
     _running = tour;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_running != tour) return;
+      if (_disposed || _running != tour) return;
       // Taken once the screen is built, so a TV tile that autofocuses is
       // the one focus returns to.
       _focusBefore = FocusManager.instance.primaryFocus;
@@ -51,7 +59,7 @@ class TourRunner {
 
   /// Ends the running tour as if the user skipped it.
   void dismiss() {
-    if (_running == null) return;
+    if (_disposed || _running == null) return;
     if (view.isShowcaseRunning) {
       view.dismiss();
     } else {
@@ -70,5 +78,13 @@ class TourRunner {
     }
   }
 
-  void dispose() => view.unregister();
+  /// Takes the tour off the screen and unregisters it. A tour cut short by
+  /// the screen closing is not marked as seen, so it shows next time.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _running = null;
+    _focusBefore = null;
+    view.unregister();
+  }
 }

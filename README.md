@@ -90,7 +90,7 @@ flutter build ipa                    # iOS (on a Mac)
    keyAlias=primeshows
    storeFile=C:/path/to/primeshows-release.jks
    ```
-   The build picks it up automatically. Until then, release builds use the debug key.
+   The build picks it up automatically. Until every value is filled in, release APKs use the debug key (for testing only) and `flutter build appbundle` stops with an error, because Google Play rejects debug-signed bundles. The full Play Console checklist and store graphics are in [`store/PLAY_STORE.md`](store/PLAY_STORE.md).
 4. **Verified App Links (optional).** Get your release key's SHA-256 fingerprint (`keytool -list -v -keystore primeshows-release.jks`), or copy it from Play Console › App integrity. Put it in `web_files/assetlinks.json` and upload the file to `https://primeshows.org/.well-known/assetlinks.json` (and `www.primeshows.org` if that host is used). Links will then open the app without the "Open with" chooser.
 5. **iOS Universal Links (optional).** Add the *Associated Domains* capability in Xcode (`applinks:primeshows.org`) and host an `apple-app-site-association` file on the site.
 

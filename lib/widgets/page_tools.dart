@@ -133,7 +133,12 @@ Future<void> showTextSizeSheet(
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
-    builder: (_) => Padding(
+    // Scrolls on a short screen (a phone on its side) instead of clipping.
+    isScrollControlled: true,
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+    ),
+    builder: (_) => SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(
         LbSpace.page,
         0,

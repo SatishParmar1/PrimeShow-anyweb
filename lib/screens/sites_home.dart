@@ -154,7 +154,7 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
   }) {
     return LbTourStep(
       showcaseKey: key,
-      scope: _tourScope,
+      scope: _tour.scope,
       title: title,
       body: body,
       step: step,
@@ -388,6 +388,8 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
     );
   }
 
+  static const double _maxListWidth = 760;
+
   Widget _buildList(List<SavedSite> sites, double pad) {
     final shown = _filtered(sites);
     final folders = _store.folders;
@@ -395,8 +397,14 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
     final pinned = browsing ? _store.pinned : const <SavedSite>[];
     final recent = browsing ? _store.recent() : const <SavedSite>[];
     final now = DateTime.now();
+    // On a tablet the list stays a readable width, centred, like the
+    // settings screens; the scroll area still spans the whole screen.
+    final width = MediaQuery.sizeOf(context).width;
+    final side = width > _maxListWidth + 2 * pad
+        ? (width - _maxListWidth) / 2
+        : pad;
     return ListView(
-      padding: EdgeInsets.fromLTRB(pad, LbSpace.xxs, pad, 112),
+      padding: EdgeInsets.fromLTRB(side, LbSpace.xxs, side, 112),
       children: [
         _tourStep(
           key: _tourSearch,
@@ -431,13 +439,20 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
           LayoutBuilder(
             builder: (context, c) {
               final columns = (c.maxWidth / 92).floor().clamp(4, 8);
-              return GridView.count(
-                crossAxisCount: columns,
+              // Icon, gap and one line of name, at the reader's text size.
+              final style = LbType.caption;
+              final line =
+                  MediaQuery.textScalerOf(context).scale(style.fontSize!) *
+                  (style.height ?? 1.3);
+              return GridView(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: LbSpace.xs,
-                crossAxisSpacing: LbSpace.xxs,
-                childAspectRatio: 0.82,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  mainAxisSpacing: LbSpace.xs,
+                  crossAxisSpacing: LbSpace.xxs,
+                  mainAxisExtent: PinnedTile.iconSize + 6 + line + LbSpace.md,
+                ),
                 children: [
                   for (final s in pinned)
                     PinnedTile(
