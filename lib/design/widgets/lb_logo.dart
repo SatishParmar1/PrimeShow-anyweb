@@ -82,13 +82,13 @@ class _SymbolPainter extends CustomPainter {
   bool shouldRepaint(_SymbolPainter old) => old.onDark != onDark;
 }
 
-/// "Link" + "Bank" wordmark, optionally with the symbol in front.
+/// LinkBank wordmark with the app logo in front.
 class LbWordmark extends StatelessWidget {
   const LbWordmark({
     super.key,
     this.fontSize = 22,
     this.onDark = false,
-    this.showSymbol = false,
+    this.showSymbol = true,
   });
 
   final double fontSize;
@@ -116,11 +116,22 @@ class LbWordmark extends StatelessWidget {
       semanticsLabel: 'LinkBank',
     );
     if (!showSymbol) return text;
+    final imageSize = fontSize * 1.55;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        LbSymbol(width: fontSize * 2.2, onDark: onDark),
-        SizedBox(width: fontSize * 0.45),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(imageSize * 0.16),
+          child: Image.asset(
+            'assets/icon/logo_mono.png',
+            width: imageSize,
+            height: imageSize,
+            cacheWidth: (imageSize * MediaQuery.devicePixelRatioOf(context))
+                .ceil(),
+            excludeFromSemantics: true,
+          ),
+        ),
+        SizedBox(width: fontSize * 0.3),
         text,
       ],
     );

@@ -234,7 +234,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Daybook'), findsOneWidget);
       expect(find.text('daybook.example.com'), findsOneWidget);
-      expect(find.text('Loading the page · 42%'), findsOneWidget);
+      expect(find.text('Loading page…'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        0.42,
+      );
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -242,7 +250,7 @@ void main() {
       await tester.pumpWidget(_app(const PrivacyScreen()));
       await tester.pump();
       expect(find.text('Privacy and security'), findsOneWidget);
-      expect(find.text('Nothing leaves this device'), findsOneWidget);
+      expect(find.text('Saved links stay on this device'), findsOneWidget);
       expect(find.text('Block ads and trackers'), findsOneWidget);
       expect(find.text('0 rules'), findsOneWidget);
       await tester.tap(find.text('Block ads and trackers'));
@@ -296,10 +304,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Text 110%'), findsOneWidget);
       expect(
-        find.text('Ads and trackers blocked · 1 redirect stopped'),
+        find.text('Ad blocking on · 1 redirect stopped · 12 cookies'),
         findsOneWidget,
       );
-      expect(find.text('12 cookies · Manage'), findsOneWidget);
       await tester.tap(find.text('Forward'));
       await tester.pumpAndSettle();
       expect(picked, isNull, reason: 'disabled');

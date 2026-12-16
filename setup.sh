@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 
 echo "==> Generating any missing Android/iOS platform files (existing files are kept)"
-flutter create --platforms=android,ios --org org.primeshows --project-name prime .
+flutter create --platforms=android,ios --org com.link --project-name prime .
 
 echo "==> Getting packages"
 flutter pub get

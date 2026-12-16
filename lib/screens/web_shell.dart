@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import '../config/app_config.dart';
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../models/site_group_session.dart';
 import '../models/site_nav.dart';
 import '../models/site_settings.dart';
 import '../services/first_run.dart';
@@ -21,6 +22,7 @@ import '../services/site_icons.dart';
 import '../services/site_nav_store.dart';
 import '../services/site_store.dart';
 import '../services/tour_runner.dart';
+import '../services/tv_link_pairing.dart';
 import '../utils/ad_block.dart';
 import '../utils/ad_shield_js.dart';
 import '../utils/app_device.dart';
@@ -34,7 +36,9 @@ import '../widgets/page_tools.dart';
 import '../utils/sign_in.dart';
 import 'sign_in_screen.dart';
 import 'site_settings_screen.dart';
+import 'tv_link_sender.dart';
 import '../widgets/splash_overlay.dart';
+import '../widgets/site_dialogs.dart';
 import '../widgets/tab_editor_sheet.dart';
 import '../widgets/tv_nav_rail.dart';
 
@@ -44,12 +48,30 @@ import '../widgets/tv_nav_rail.dart';
 /// primeshows.org gets its own tabs (Movies, TV Shows …); any other website
 /// gets Home / Back / Forward / Reload.
 class WebShell extends StatefulWidget {
-  const WebShell({super.key, required this.site, this.initialUrl});
+  const WebShell({
+    super.key,
+    required this.site,
+    this.initialUrl,
+    this.groupSiteIds,
+    this.onGroupExit,
+  }) : _group = null;
+
+  const WebShell._inGroup({
+    required this.site,
+    required this.initialUrl,
+    required this.onGroupExit,
+    required SiteGroupSession group,
+  }) : groupSiteIds = null,
+       _group = group;
 
   final SavedSite site;
 
-  /// URL to open first (e.g. from a deep link). Defaults to the site's URL.
+  /// URL to open first (e.g. from a deep link).
   final String? initialUrl;
+
+  final List<String>? groupSiteIds;
+  final VoidCallback? onGroupExit;
+  final SiteGroupSession? _group;
 
   @override
   State<WebShell> createState() => _WebShellState();
@@ -57,6 +79,17 @@ class WebShell extends StatefulWidget {
 
 class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   InAppWebViewController? _controller;
+  Future<void>? _privateSessionCleanup;
+  bool _switchingSite = false;
+  bool _showWebView = true;
+  bool _continuingGroup = false;
+  static const double _groupTabWidth = 124;
+  ScrollController? _groupTabsController;
+  late final SiteGroupSession? _group =
+      widget._group ??
+      (widget.groupSiteIds == null
+          ? null
+          : SiteGroupSession(widget.groupSiteIds!));
   PullToRefreshController? _pullToRefresh;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _splashTimer;
@@ -144,6 +177,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   // ---- The website shown by this shell ----
   String get _homeUrl => widget.site.url;
+  String get _entryUrl =>
+      widget.site.validStartPage(widget.site.startPage) ?? _homeUrl;
   bool get _isPrimeshows => widget.site.isPrimeshows;
   List<AppTab> get _tabs => _isPrimeshows ? AppConfig.tabs : _siteTabs;
 
@@ -258,7 +293,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    _startUrl = widget.initialUrl ?? _homeUrl;
+    _startUrl = widget.initialUrl ?? _entryUrl;
     _currentUrl = _startUrl;
     _selectedTab = _tabIndexFor(_startUrl, fallback: 0);
     _pullToRefresh = _createPullToRefresh();
@@ -273,19 +308,21 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     // to rebuild while this page is being built breaks the widget tree.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SiteStore.instance.markOpened(widget.site.id);
+      if (widget.site.isUnsaved) _offerToAdd();
     });
   }
 
   @override
   void dispose() {
+    if (_group != null && !_continuingGroup) widget.onGroupExit?.call();
     PrivacyStore.instance.removeListener(_onPrivacyChanged);
     _blockedTimer?.cancel();
     _bannerFocus.dispose();
-    // Private session: nothing of the site stays once you leave it.
-    if (!_siteSettings.keepSignedIn) SiteData.clearSite(widget.site);
+    _endPrivateSession();
     _tour.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _connectivitySub?.cancel();
+    _groupTabsController?.dispose();
     _splashTimer?.cancel();
     if (_isFullscreen) _restoreSystemUi();
     _webFocus.dispose();
@@ -477,6 +514,36 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     );
   }
 
+  /// Saved from this page (an unsaved link from a notification).
+  bool _added = false;
+
+  bool get _canAdd => widget.site.isUnsaved && !_added;
+
+  void _offerToAdd() {
+    if (!mounted || !_canAdd) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('${widget.site.domain} isn\'t in your links'),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(label: 'Add', onPressed: _addToLinks),
+        ),
+      );
+  }
+
+  Future<void> _addToLinks() async {
+    if (!mounted || !_canAdd) return;
+    final saved = await showSiteEditor(
+      context,
+      store: SiteStore.instance,
+      initialUrl: widget.site.url,
+    );
+    if (!saved || !mounted) return;
+    setState(() => _added = true);
+    _snack('Link added');
+  }
+
   void _snack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -564,6 +631,9 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   /// Other links to jump to: pinned first, then recently opened.
   List<SavedSite> _switchTargets({int limit = 6}) {
     final store = SiteStore.instance;
+    if (_group != null) {
+      return _groupSites.where((site) => site.id != widget.site.id).toList();
+    }
     final out = <SavedSite>[];
     for (final s in [...store.pinned, ...store.recent(limit: limit)]) {
       if (s.id == widget.site.id || out.any((o) => o.id == s.id)) continue;
@@ -571,6 +641,14 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     }
     return out.take(limit).toList();
   }
+
+  List<SavedSite> get _groupSites => [
+    for (final id in _group!.siteIds)
+      if (id == widget.site.id)
+        widget.site
+      else if (SiteStore.instance.byId(id) case final site?)
+        site,
+  ];
 
   Future<void> _openMore() async {
     final c = _controller;
@@ -599,6 +677,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
         ),
         cookieCount: cookies,
         switchTo: _switchTargets(),
+        canAdd: _canAdd,
+        canSendToTv: !_isTv && (_isAndroid || _isIOS),
       ),
     );
     if (action == null || !mounted) return;
@@ -621,6 +701,12 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
         _snack(
           _siteSettings.desktopSite ? 'Desktop site on' : 'Desktop site off',
         );
+      case MoreActionType.addToLinks:
+        await _addToLinks();
+      case MoreActionType.saveCurrentPage:
+        await _saveCurrentPage();
+      case MoreActionType.sendToTv:
+        await _sendToTv();
       case MoreActionType.switchTo:
         final other = action.site;
         if (other != null) _switchTo(other);
@@ -726,9 +812,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   Future<void> _openSiteSettings() async {
     await Navigator.push(
       context,
-      MaterialPageRoute<void>(
-        builder: (_) => SiteSettingsScreen(site: widget.site),
-      ),
+      linkBankRoute<void>(context, SiteSettingsScreen(site: widget.site)),
     );
     if (mounted && _isTv) _webFocus.requestFocus();
   }
@@ -768,11 +852,62 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (_isTv) _webFocus.requestFocus();
   }
 
+  Future<void>? _endPrivateSession({Future<void>? after}) {
+    if (_siteSettings.keepSignedIn) return null;
+    return _privateSessionCleanup ??= SiteData.clearSite(
+      widget.site,
+      after: after,
+    );
+  }
+
   /// Opens another link in place of this one.
-  void _switchTo(SavedSite other) {
+  Future<void> _switchTo(SavedSite other) async {
+    if (!mounted || _switchingSite) return;
+    _switchingSite = true;
+    final group = _group;
+    if (group != null) {
+      group.rememberPage(
+        widget.site,
+        _currentUrl,
+        keepSignedIn: _siteSettings.keepSignedIn,
+      );
+      // Remove the old platform view before creating a new one, and before
+      // clearing a private site's data so the page cannot keep writing it.
+      setState(() => _showWebView = false);
+      _controller = null;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    _endPrivateSession();
+    await SiteData.waitForCleanup();
     if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      setState(() {
+        _switchingSite = false;
+        _showWebView = true;
+        _startUrl = _siteSettings.keepSignedIn ? _currentUrl : _entryUrl;
+        _privateSessionCleanup = null;
+      });
+      return;
+    }
+    _continuingGroup = group != null;
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => WebShell(site: other)),
+      linkBankRoute<void>(
+        context,
+        group == null
+            ? WebShell(site: other)
+            : WebShell._inGroup(
+                site: other,
+                initialUrl: group.pageFor(
+                  other,
+                  keepSignedIn: PrivacyStore.instance
+                      .settingsFor(other)
+                      .keepSignedIn,
+                ),
+                group: group,
+                onGroupExit: widget.onGroupExit,
+              ),
+      ),
     );
   }
 
@@ -997,9 +1132,84 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   }
 
   Future<String> _pageUrl() async {
-    final url = await _controller?.getUrl();
-    final value = url?.toString();
-    return (value != null && value.startsWith('http')) ? value : _currentUrl;
+    try {
+      final url = await _controller?.getUrl();
+      final value = url?.toString();
+      if (value != null && LinkHandler.isWeb(url!.uriValue)) return value;
+    } catch (_) {
+      // The platform view can be disposed while the menu is closing.
+    }
+    return _currentUrl;
+  }
+
+  Future<void> _saveCurrentPage() async {
+    final page = TvLinkPairing.parseWebsite(await _pageUrl());
+    if (!mounted) return;
+    final address = page == null
+        ? null
+        : SiteStore.normalizeUrl(page.toString());
+    if (address == null) {
+      _snack('This page cannot be saved as a web link');
+      return;
+    }
+    final store = SiteStore.instance;
+    final canAdd = !store.containsUrl(address);
+    final site = store.byId(widget.site.id);
+    final canSetStart = site?.validStartPage(address) != null;
+    if (!canSetStart && !canAdd) {
+      _snack('This page is already saved');
+      return;
+    }
+    if (canSetStart) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Save current page'),
+          children: [
+            if (canAdd)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Save as a new link'),
+              ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('Set as start page for ${site!.name}'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return;
+      if (choice) {
+        try {
+          final saved = await store.setStartPage(site!.id, address);
+          _snack(
+            saved ? 'Start page updated' : 'This link is no longer available',
+          );
+        } catch (_) {
+          _snack('Could not save the start page');
+        }
+        return;
+      }
+    }
+    final saved = await showSiteEditor(
+      context,
+      store: store,
+      initialUrl: address,
+    );
+    if (saved) _snack('Page saved');
+  }
+
+  Future<void> _sendToTv() async {
+    final page = TvLinkPairing.parseWebsite(await _pageUrl());
+    if (!mounted) return;
+    if (page == null) {
+      _snack('This page cannot be sent to a TV');
+      return;
+    }
+    final sent = await Navigator.of(
+      context,
+    ).push(linkBankRoute<bool>(context, TvLinkSender(page: page.toString())));
+    if (sent == true) _snack('Page sent. Confirm it on your TV.');
   }
 
   Future<void> _share() async {
@@ -1100,13 +1310,19 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (_retrying) return;
     setState(() => _retrying = true);
     final url = _failedUrl ?? _currentUrl;
-    if (_controller == null) {
-      _loadUrl(url);
-    } else {
-      await _controller!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    try {
+      final controller = _controller;
+      if (controller == null) {
+        _loadUrl(url);
+      } else {
+        await controller.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+    } catch (error) {
+      debugPrint('WebView: could not retry the page ($error)');
+    } finally {
+      if (mounted) setState(() => _retrying = false);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
-    if (mounted) setState(() => _retrying = false);
   }
 
   Future<void> _onMainFrameError(String url, WebResourceError error) async {
@@ -1480,6 +1696,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   Widget _buildWebArea() {
+    if (!_showWebView) return const SizedBox.expand();
     final showProgress =
         _progress < 100 && !_showSplash && !_isFullscreen && !_hasError;
     return Stack(
@@ -1580,11 +1797,24 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               visible: wide && !_isFullscreen,
               child: LinkRail(
                 current: widget.site,
+                groupSiteIds: _group?.siteIds,
                 onLobby: _exitToSites,
                 onSelect: _switchTo,
               ),
             ),
-            Expanded(child: _buildWebArea()),
+            Expanded(
+              child: _group == null
+                  ? _buildWebArea()
+                  : Column(
+                      children: [
+                        if (!wide && !_isFullscreen)
+                          _buildGroupTabs()
+                        else
+                          const SizedBox.shrink(),
+                        Expanded(child: _buildWebArea()),
+                      ],
+                    ),
+            ),
           ],
         ),
       ),
@@ -1623,6 +1853,60 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
                       ),
               ),
             ),
+    );
+  }
+
+  Widget _buildGroupTabs() {
+    return ListenableBuilder(
+      listenable: SiteStore.instance,
+      builder: (context, _) {
+        final sites = _groupSites;
+        if (sites.length < 2) return const SizedBox.shrink();
+        final active = sites.indexWhere((site) => site.id == widget.site.id);
+        _groupTabsController ??= ScrollController(
+          initialScrollOffset: active <= 0
+              ? 0
+              : (active - 1) * (_groupTabWidth + LbSpace.xs),
+        );
+        return SizedBox(
+          height: 48,
+          child: ListView.separated(
+            controller: _groupTabsController,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: LbSpace.sm),
+            itemCount: sites.length,
+            separatorBuilder: (_, _) => const SizedBox(width: LbSpace.xs),
+            itemBuilder: (context, index) {
+              final site = sites[index];
+              return SizedBox(
+                width: _groupTabWidth,
+                child: Center(
+                  child: ChoiceChip(
+                    backgroundColor: LbColors.onDarkFill,
+                    selectedColor: LbColors.rose,
+                    showCheckmark: false,
+                    label: Text(
+                      site.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LbType.caption.copyWith(
+                        color: site.id == widget.site.id
+                            ? LbColors.midnight
+                            : LbColors.onDark,
+                      ),
+                    ),
+                    tooltip: site.name,
+                    selected: site.id == widget.site.id,
+                    onSelected: (selected) {
+                      if (selected) unawaited(_switchTo(site));
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -1674,12 +1958,17 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      // The shell around a website is Midnight: light system bar icons.
-      value: LbTheme.shellOverlay,
+      value: _showSplash && !_isPrimeshows
+          ? LbTheme.pageOverlay
+          : LbTheme.shellOverlay,
       child: PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {
-          if (!didPop) _handleBack();
+          if (didPop) {
+            _endPrivateSession(after: ModalRoute.of(context)?.completed);
+          } else {
+            _handleBack();
+          }
         },
         child: Stack(
           children: [

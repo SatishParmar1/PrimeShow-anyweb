@@ -7,6 +7,26 @@ import '../models/saved_site.dart';
 abstract final class SiteData {
   static CookieManager get _cookies => CookieManager.instance();
 
+  static Future<void> _pendingCleanup = Future<void>.value();
+
+  static Future<void> waitForCleanup() => _pendingCleanup;
+
+  /// Drops the queue. A widget test's futures stop completing when it ends,
+  /// so the next test must not wait for its last cleanup.
+  @visibleForTesting
+  static void resetForTest() => _pendingCleanup = Future<void>.value();
+
+  static Future<void> _queueCleanup(Future<void> Function() cleanup) {
+    _pendingCleanup = _pendingCleanup.then((_) async {
+      try {
+        await cleanup();
+      } catch (error) {
+        debugPrint('SiteData: cleanup failed ($error)');
+      }
+    });
+    return _pendingCleanup;
+  }
+
   static bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   static bool get _isIOS =>
@@ -39,7 +59,19 @@ abstract final class SiteData {
 
   /// Deletes [site]'s cookies, and with [storage] its saved page data
   /// (local storage, databases, cache entries) too.
-  static Future<void> clearSite(SavedSite site, {bool storage = true}) async {
+  static Future<void> clearSite(
+    SavedSite site, {
+    bool storage = true,
+    Future<void>? after,
+  }) => _queueCleanup(() async {
+    if (after != null) await after;
+    await _clearSite(site, storage: storage);
+  });
+
+  static Future<void> _clearSite(
+    SavedSite site, {
+    required bool storage,
+  }) async {
     for (final c in await cookiesOf(site)) {
       await deleteCookie(site, c);
     }
@@ -49,7 +81,9 @@ abstract final class SiteData {
         url: WebUri(site.url),
         domain: '.${site.domain}',
       );
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('SiteData: could not clear cookies ($error)');
+    }
     if (!storage) return;
     try {
       final web = WebStorageManager.instance();
@@ -79,10 +113,12 @@ abstract final class SiteData {
   }
 
   /// Every website's cookies and stored data.
-  static Future<void> clearAll() async {
+  static Future<void> clearAll() => _queueCleanup(() async {
     try {
       await _cookies.deleteAllCookies();
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('SiteData: could not clear all cookies ($error)');
+    }
     try {
       final web = WebStorageManager.instance();
       if (_isAndroid) {
@@ -99,7 +135,7 @@ abstract final class SiteData {
     try {
       await InAppWebViewController.clearAllCache();
     } catch (_) {}
-  }
+  });
 
   /// "Ends when you close the site" / "Expires 12 Jan 2027".
   static String expiryOf(Cookie cookie, {DateTime? now}) {

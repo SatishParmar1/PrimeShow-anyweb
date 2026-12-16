@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../config/app_config.dart';
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../utils/app_device.dart';
 import 'site_card.dart';
 
 enum MoreActionType {
@@ -21,6 +23,9 @@ enum MoreActionType {
   siteSettings,
   toggleDesktop,
   switchTo,
+  addToLinks,
+  saveCurrentPage,
+  sendToTv,
 }
 
 class MoreAction {
@@ -43,6 +48,8 @@ class ShellMenuInfo {
     this.redirectsStopped = 0,
     this.cookieCount,
     this.switchTo = const [],
+    this.canAdd = false,
+    this.canSendToTv = false,
   });
 
   final bool canGoBack;
@@ -55,9 +62,13 @@ class ShellMenuInfo {
 
   /// Other links to jump to (pinned and recently opened).
   final List<SavedSite> switchTo;
+
+  /// The open link isn't saved (it came from a notification): offer to add it.
+  final bool canAdd;
+  final bool canSendToTv;
 }
 
-/// Shows the shell menu (a Violet sheet drawn over the website) and returns
+/// Shows a sheet over the website and returns
 /// the chosen action (or null).
 ///
 /// [links] are the site's own pages (shown under "Browse"); pass an empty
@@ -72,21 +83,27 @@ Future<MoreAction?> showMoreSheet(
 }) {
   return showModalBottomSheet<MoreAction>(
     context: context,
-    backgroundColor: LbColors.violet,
+    backgroundColor: LbColors.page,
     isScrollControlled: true,
-    // Drawn by the sheet itself in Cream (the theme's handle is for light
-    // sheets).
-    showDragHandle: false,
+    showDragHandle: true,
+    constraints: BoxConstraints(
+      maxWidth: 620,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+    ),
+    sheetAnimationStyle: linkBankSheetMotion(context),
     useSafeArea: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(LbRadius.xxl)),
     ),
-    builder: (context) => _MoreSheet(
-      currentPath: currentPath,
-      links: links,
-      site: site,
-      canEditTabs: canEditTabs,
-      info: info,
+    builder: (context) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: LbTheme.pageOverlay,
+      child: _MoreSheet(
+        currentPath: currentPath,
+        links: links,
+        site: site,
+        canEditTabs: canEditTabs,
+        info: info,
+      ),
     ),
   );
 }
@@ -112,10 +129,11 @@ class _MoreSheet extends StatelessWidget {
         Navigator.pop(context, MoreAction(type, path, other));
     final cookies = info.cookieCount;
     final status = [
-      if (info.blocksAds) 'Ads and trackers blocked',
+      if (info.blocksAds) 'Ad blocking on',
       if (info.redirectsStopped > 0)
         '${info.redirectsStopped} '
             '${info.redirectsStopped == 1 ? 'redirect' : 'redirects'} stopped',
+      if (cookies != null) '$cookies ${cookies == 1 ? 'cookie' : 'cookies'}',
     ];
 
     return SafeArea(
@@ -131,29 +149,16 @@ class _MoreSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Center(
-              child: Container(
-                margin: const EdgeInsets.only(
-                  top: LbSpace.xs,
-                  bottom: LbSpace.md,
-                ),
-                width: 36,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: LbColors.onDarkHandle,
-                  borderRadius: BorderRadius.circular(LbRadius.pill),
-                ),
-              ),
-            ),
             _SiteHeader(site: site),
-            const SizedBox(height: LbSpace.md),
+            const SizedBox(height: LbSpace.sm),
+            const Divider(height: 1),
             _ToolGrid(
               children: [
                 _ToolTile(
                   Icons.chevron_left_rounded,
                   'Back',
                   info.canGoBack ? () => pick(MoreActionType.back) : null,
-                  autofocus: links.isEmpty && info.canGoBack,
+                  autofocus: AppDevice.isTv && links.isEmpty && info.canGoBack,
                 ),
                 _ToolTile(
                   Icons.chevron_right_rounded,
@@ -164,33 +169,16 @@ class _MoreSheet extends StatelessWidget {
                   Icons.refresh_rounded,
                   'Reload',
                   () => pick(MoreActionType.reload),
-                  autofocus: links.isEmpty && !info.canGoBack,
+                  autofocus: AppDevice.isTv && links.isEmpty && !info.canGoBack,
                 ),
                 _ToolTile(
                   Icons.grid_view_rounded,
-                  'Lobby',
+                  'My links',
                   () => pick(MoreActionType.sites),
                 ),
               ],
             ),
-            if (info.switchTo.isNotEmpty) ...[
-              const SizedBox(height: LbSpace.md),
-              const _SectionLabel('Switch to'),
-              const SizedBox(height: LbSpace.xs),
-              SizedBox(
-                height: 84,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    for (final other in info.switchTo)
-                      _SwitchTile(
-                        site: other,
-                        onTap: () => pick(MoreActionType.switchTo, null, other),
-                      ),
-                  ],
-                ),
-              ),
-            ],
+            const Divider(height: 1),
             const SizedBox(height: LbSpace.sm),
             _ToolGrid(
               children: [
@@ -216,6 +204,24 @@ class _MoreSheet extends StatelessWidget {
                 ),
               ],
             ),
+            if (info.switchTo.isNotEmpty) ...[
+              const SizedBox(height: LbSpace.md),
+              const _SectionLabel('Switch to'),
+              const SizedBox(height: LbSpace.xs),
+              SizedBox(
+                height: MediaQuery.textScalerOf(context).scale(16) + 64,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final other in info.switchTo)
+                      _SwitchTile(
+                        site: other,
+                        onTap: () => pick(MoreActionType.switchTo, null, other),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             if (links.isNotEmpty) ...[
               const SizedBox(height: LbSpace.lg),
               const _SectionLabel('Browse'),
@@ -228,7 +234,7 @@ class _MoreSheet extends StatelessWidget {
                       link.label,
                       () => pick(MoreActionType.openPath, link.path),
                       // TV remote starts on the first item.
-                      autofocus: i == 0,
+                      autofocus: AppDevice.isTv && i == 0,
                       selected: link.matches(currentPath),
                     ),
                 ],
@@ -236,56 +242,53 @@ class _MoreSheet extends StatelessWidget {
             ],
             const SizedBox(height: LbSpace.md),
             LbGroup(
-              onDark: true,
               radius: LbRadius.lg,
               children: [
-                _ActionRow(
-                  Icons.settings_outlined,
-                  'Site settings',
-                  () => pick(MoreActionType.siteSettings),
+                if (info.canAdd)
+                  LbRow(
+                    icon: Icons.add_rounded,
+                    title: 'Add to LinkBank',
+                    onTap: () => pick(MoreActionType.addToLinks),
+                  ),
+                LbRow(
+                  icon: Icons.bookmark_add_outlined,
+                  title: 'Save current page',
+                  onTap: () => pick(MoreActionType.saveCurrentPage),
+                ),
+                if (info.canSendToTv)
+                  LbRow(
+                    icon: Icons.connected_tv_outlined,
+                    title: 'Send to TV',
+                    onTap: () => pick(MoreActionType.sendToTv),
+                  ),
+                LbRow(
+                  icon: Icons.settings_outlined,
+                  title: 'Site settings',
+                  subtitle: status.isEmpty ? null : status.join(' · '),
+                  onTap: () => pick(MoreActionType.siteSettings),
                 ),
                 LbSwitchRow(
                   icon: Icons.desktop_windows_outlined,
                   title: 'Request desktop site',
                   value: info.desktopSite,
-                  onDark: true,
                   onChanged: (_) => pick(MoreActionType.toggleDesktop),
                 ),
                 if (canEditTabs)
-                  _ActionRow(
-                    Icons.tune_rounded,
-                    'Edit tabs',
-                    () => pick(MoreActionType.editTabs),
+                  LbRow(
+                    icon: Icons.tune_rounded,
+                    title: 'Edit tabs',
+                    onTap: () => pick(MoreActionType.editTabs),
                   ),
-                _ActionRow(
-                  Icons.open_in_new_rounded,
-                  'Open in browser',
-                  () => pick(MoreActionType.openInBrowser),
-                  trailing: Icons.north_east_rounded,
-                ),
-                _ActionRow(
-                  Icons.cleaning_services_outlined,
-                  'Clear cache',
-                  () => pick(MoreActionType.clearCache),
-                ),
-              ],
-            ),
-            const SizedBox(height: LbSpace.sm),
-            LbGroup(
-              onDark: true,
-              radius: LbRadius.lg,
-              children: [
                 LbRow(
-                  onDark: true,
-                  icon: Icons.verified_user_outlined,
-                  iconColor: LbColors.allowedOnDark,
-                  title: status.isEmpty
-                      ? 'Protection is off for this site'
-                      : status.join(' · '),
-                  subtitle: cookies == null
-                      ? 'Manage'
-                      : '$cookies ${cookies == 1 ? 'cookie' : 'cookies'} · Manage',
-                  onTap: () => pick(MoreActionType.siteSettings),
+                  icon: Icons.open_in_new_rounded,
+                  title: 'Open in browser',
+                  onTap: () => pick(MoreActionType.openInBrowser),
+                  trailing: LbRowTrailing.external,
+                ),
+                LbRow(
+                  icon: Icons.cleaning_services_outlined,
+                  title: 'Clear cache',
+                  onTap: () => pick(MoreActionType.clearCache),
                 ),
               ],
             ),
@@ -296,7 +299,7 @@ class _MoreSheet extends StatelessWidget {
   }
 }
 
-/// The open site: icon, name and address with a lock when it's https.
+/// The saved site's icon, name and host.
 class _SiteHeader extends StatelessWidget {
   const _SiteHeader({required this.site});
 
@@ -304,7 +307,6 @@ class _SiteHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final secure = site.uri.scheme == 'https';
     return Row(
       children: [
         SiteAvatar(site: site, size: LbSize.tileMedium),
@@ -319,31 +321,15 @@ class _SiteHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: LbType.bodyStrong.copyWith(
                   fontSize: 17,
-                  color: LbColors.cream,
+                  color: LbColors.text,
                 ),
               ),
               const SizedBox(height: 2),
-              Row(
-                children: [
-                  if (secure) ...[
-                    const Icon(
-                      Icons.lock_rounded,
-                      size: 12,
-                      color: LbColors.allowedOnDark,
-                    ),
-                    const SizedBox(width: 5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      site.domain,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: LbType.caption.copyWith(
-                        color: LbColors.onDarkMuted,
-                      ),
-                    ),
-                  ),
-                ],
+              Text(
+                site.host,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: LbType.caption.copyWith(color: LbColors.textMuted),
               ),
             ],
           ),
@@ -363,7 +349,7 @@ class _SectionLabel extends StatelessWidget {
       header: true,
       child: Text(
         text,
-        style: LbType.caption.copyWith(color: LbColors.onDarkMuted),
+        style: LbType.caption.copyWith(color: LbColors.textMuted),
       ),
     );
   }
@@ -389,14 +375,14 @@ class _ToolGrid extends StatelessWidget {
         crossAxisCount: 4,
         mainAxisSpacing: LbSpace.xs,
         crossAxisSpacing: LbSpace.xs,
-        mainAxisExtent: 20 + 6 + line + 2 * LbSpace.lg,
+        mainAxisExtent: 20 + 4 + line * 2 + 2 * LbSpace.xxs,
       ),
       children: children,
     );
   }
 }
 
-/// Icon over a short label on a Cream-7 % tile; Plum when it's the current
+/// Icon and label on an unfilled button; tinted when it is the current
 /// page, Rose ring when focused by keyboard or remote.
 class _ToolTile extends StatefulWidget {
   const _ToolTile(
@@ -427,7 +413,7 @@ class _ToolTileState extends State<_ToolTile> {
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(LbRadius.lg),
       side: _focused
-          ? const BorderSide(color: LbColors.rose, width: 2)
+          ? const BorderSide(color: LbColors.plum, width: 2)
           : BorderSide.none,
     );
     return Semantics(
@@ -435,11 +421,12 @@ class _ToolTileState extends State<_ToolTile> {
       enabled: widget.onTap != null,
       selected: widget.selected,
       label: widget.label,
+      onTap: widget.onTap,
       excludeSemantics: true,
       child: Opacity(
         opacity: widget.onTap == null ? 0.38 : 1,
         child: Material(
-          color: widget.selected ? LbColors.plum : LbColors.onDarkFill,
+          color: widget.selected ? LbColors.segmentTrack : Colors.transparent,
           shape: shape,
           child: InkWell(
             customBorder: shape,
@@ -447,19 +434,20 @@ class _ToolTileState extends State<_ToolTile> {
             onTap: widget.onTap,
             onFocusChange: (f) => setState(() => _focused = f),
             focusColor: Colors.transparent,
-            splashColor: LbColors.onDarkFill,
+            splashColor: LbColors.segmentTrack,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxs),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(widget.icon, color: LbColors.cream, size: 20),
+                  Icon(widget.icon, color: LbColors.text, size: 20),
                   const SizedBox(height: 6),
                   Text(
                     widget.label,
-                    maxLines: 1,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
-                    style: LbType.tiny.copyWith(color: LbColors.cream),
+                    style: LbType.tiny.copyWith(color: LbColors.text),
                   ),
                 ],
               ),
@@ -490,6 +478,7 @@ class _SwitchTileState extends State<_SwitchTile> {
     return Semantics(
       button: true,
       label: 'Switch to ${widget.site.name}',
+      onTap: widget.onTap,
       excludeSemantics: true,
       child: InkWell(
         onTap: widget.onTap,
@@ -502,12 +491,14 @@ class _SwitchTileState extends State<_SwitchTile> {
             children: [
               const SizedBox(height: LbSpace.xxs),
               AnimatedContainer(
-                duration: LbMotion.focus,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : LbMotion.focus,
                 padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(LbRadius.lg),
                   border: Border.all(
-                    color: _focused ? LbColors.rose : Colors.transparent,
+                    color: _focused ? LbColors.plum : Colors.transparent,
                     width: 2,
                   ),
                 ),
@@ -518,50 +509,8 @@ class _SwitchTileState extends State<_SwitchTile> {
                 widget.site.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: LbType.tiny.copyWith(color: LbColors.onDarkSecondary),
+                style: LbType.tiny.copyWith(color: LbColors.textSecondary),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionRow extends StatelessWidget {
-  const _ActionRow(
-    this.icon,
-    this.label,
-    this.onTap, {
-    this.trailing = Icons.chevron_right_rounded,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final IconData trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: LbSize.compactRow,
-      child: InkWell(
-        onTap: onTap,
-        focusColor: LbColors.onDarkFillStrong,
-        splashColor: LbColors.onDarkFill,
-        child: Padding(
-          padding: const EdgeInsets.only(left: 14, right: LbSpace.sm),
-          child: Row(
-            children: [
-              Icon(icon, color: LbColors.onDarkSecondary, size: 20),
-              const SizedBox(width: LbSpace.sm),
-              Expanded(
-                child: Text(
-                  label,
-                  style: LbType.body.copyWith(color: LbColors.cream),
-                ),
-              ),
-              Icon(trailing, color: LbColors.onDarkFaint, size: 16),
             ],
           ),
         ),

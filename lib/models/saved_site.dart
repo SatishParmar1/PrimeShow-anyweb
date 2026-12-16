@@ -8,7 +8,9 @@ class SavedSite {
     required this.url,
     this.folder,
     this.pinned = false,
+    this.pinOrder,
     this.lastOpened,
+    this.startPage,
   });
 
   final String id;
@@ -22,9 +24,11 @@ class SavedSite {
 
   /// Shown in the Lobby's Pinned grid.
   final bool pinned;
+  final int? pinOrder;
 
   /// When the link was last opened, for "Recently opened".
   final DateTime? lastOpened;
+  final String? startPage;
 
   Uri get uri => Uri.parse(url);
 
@@ -39,6 +43,16 @@ class SavedSite {
 
   bool get isSecure => uri.scheme == 'https';
 
+  /// Id prefix of a link opened but not saved (from a notification).
+  static const String unsavedPrefix = 'unsaved:';
+
+  /// A link for [url] that isn't in the Lobby yet; it can be added from
+  /// the shell's menu.
+  static SavedSite unsaved({required String url, required String name}) =>
+      SavedSite(id: '$unsavedPrefix$url', name: name, url: url);
+
+  bool get isUnsaved => id.startsWith(unsavedPrefix);
+
   /// True for primeshows.org – gets the full Primeshows navigation.
   bool get isPrimeshows => AppConfig.isAllowedHost(host);
 
@@ -50,20 +64,39 @@ class SavedSite {
     return h == d || h.endsWith('.$d');
   }
 
+  /// Accepts a page on this website, without embedded credentials.
+  String? validStartPage(String? value) {
+    final text = value?.trim();
+    if (text == null || text.isEmpty || text.length > 4096) return null;
+    final page = Uri.tryParse(text);
+    if (page == null ||
+        (page.scheme != 'https' && page.scheme != 'http') ||
+        page.authority.contains('@') ||
+        !ownsHost(page.host)) {
+      return null;
+    }
+    return page.toString();
+  }
+
   SavedSite copyWith({
     String? name,
     String? url,
     String? folder,
     bool clearFolder = false,
     bool? pinned,
+    int? pinOrder,
     DateTime? lastOpened,
+    String? startPage,
+    bool clearStartPage = false,
   }) => SavedSite(
     id: id,
     name: name ?? this.name,
     url: url ?? this.url,
     folder: clearFolder ? null : (folder ?? this.folder),
     pinned: pinned ?? this.pinned,
+    pinOrder: pinned == false ? null : pinOrder ?? this.pinOrder,
     lastOpened: lastOpened ?? this.lastOpened,
+    startPage: clearStartPage ? null : (startPage ?? this.startPage),
   );
 
   Map<String, dynamic> toJson() => {
@@ -72,7 +105,9 @@ class SavedSite {
     'url': url,
     if (folder != null) 'folder': folder,
     if (pinned) 'pinned': true,
+    if (pinned && pinOrder != null) 'pinOrder': pinOrder,
     if (lastOpened != null) 'opened': lastOpened!.millisecondsSinceEpoch,
+    if (startPage != null) 'startPage': startPage,
   };
 
   static SavedSite? fromJson(Object? json) {
@@ -84,7 +119,7 @@ class SavedSite {
     if (Uri.tryParse(url)?.host.isNotEmpty != true) return null;
     final folder = json['folder'];
     final opened = json['opened'];
-    return SavedSite(
+    final site = SavedSite(
       id: id,
       name: name,
       url: url,
@@ -92,10 +127,15 @@ class SavedSite {
           ? folder.trim()
           : null,
       pinned: json['pinned'] == true,
+      pinOrder: json['pinOrder'] is int ? json['pinOrder'] as int : null,
       lastOpened: opened is int
           ? DateTime.fromMillisecondsSinceEpoch(opened)
           : null,
     );
+    final startPage = json['startPage'];
+    return startPage is String
+        ? site.copyWith(startPage: site.validStartPage(startPage))
+        : site;
   }
 
   @override
@@ -106,8 +146,19 @@ class SavedSite {
       other.url == url &&
       other.folder == folder &&
       other.pinned == pinned &&
-      other.lastOpened == lastOpened;
+      other.pinOrder == pinOrder &&
+      other.lastOpened == lastOpened &&
+      other.startPage == startPage;
 
   @override
-  int get hashCode => Object.hash(id, name, url, folder, pinned, lastOpened);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    url,
+    folder,
+    pinned,
+    pinOrder,
+    lastOpened,
+    startPage,
+  );
 }

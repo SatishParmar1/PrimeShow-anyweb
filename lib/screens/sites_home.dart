@@ -5,10 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../config/app_config.dart';
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../services/android_entry_points.dart';
+import '../services/app_telemetry.dart';
 import '../services/first_run.dart';
 import '../services/privacy_store.dart';
+import '../services/push/push_notifications.dart';
 import '../services/site_data.dart';
 import '../services/site_icons.dart';
 import '../services/site_store.dart';
@@ -18,7 +22,9 @@ import '../utils/link_handler.dart';
 import '../utils/when.dart';
 import '../widgets/site_card.dart';
 import '../widgets/site_dialogs.dart';
-import 'privacy_screen.dart';
+import 'notifications_screen.dart';
+import 'pin_order_screen.dart';
+import 'settings_screen.dart';
 import 'web_shell.dart';
 
 /// The Lobby: the user's saved websites (stored on the device).
@@ -38,6 +44,10 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
   final TextEditingController _search = TextEditingController();
   StreamSubscription<Uri>? _linkSub;
   bool _skipInitialLink = false;
+  int _openRequest = 0;
+  bool _waitingToOpenSite = false;
+  bool _handlingAndroidEntries = false;
+  bool _editingLink = false;
   DateTime? _lastBackPress;
   String _query = '';
 
@@ -82,13 +92,55 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
     }
     _fetchLogos();
     _store.addListener(_fetchLogos);
+    final entries = AndroidEntryPoints.instance;
+    entries.addListener(_handleAndroidEntries);
     final initial = widget.initialUrl;
-    if (initial != null) {
+    if (entries.hasEntries) {
+      unawaited(_handleAndroidEntries());
+    } else if (initial != null) {
       _openUrl(initial);
     } else {
       _maybeTour();
     }
     _listenForDeepLinks();
+  }
+
+  Future<void> _handleAndroidEntries() async {
+    if (_handlingAndroidEntries || _editingLink || !mounted) return;
+    _handlingAndroidEntries = true;
+    final entries = AndroidEntryPoints.instance;
+    try {
+      while (mounted) {
+        final entry = entries.takeNext();
+        if (entry == null) break;
+        switch (entry.type) {
+          case 'shortcut':
+            _tour.dismiss();
+            final site = _store.byId(entry.value);
+            if (site == null) {
+              _snack('This shortcut no longer has a saved link');
+            } else {
+              unawaited(_openSite(site));
+            }
+          case 'share':
+            final url = AndroidEntryPoints.sharedUrl(entry.value);
+            if (url == null) {
+              _snack('No web address found in the shared text');
+              continue;
+            }
+            // Cancel any shortcut launch still waiting for cookie cleanup.
+            if (_waitingToOpenSite) {
+              _openRequest++;
+              _waitingToOpenSite = false;
+            }
+            _tour.dismiss();
+            final saved = await _showLinkEditor(initialUrl: url);
+            if (saved) _snack('Link added');
+        }
+      }
+    } finally {
+      _handlingAndroidEntries = false;
+    }
   }
 
   /// Reads the logo of each link that doesn't have one yet (new links, and
@@ -103,8 +155,10 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_fetchLogos);
+    AndroidEntryPoints.instance.removeListener(_handleAndroidEntries);
     _tour.dispose();
     _linkSub?.cancel();
+    PushNotifications.instance.detachOpener(_openUrl);
     _search.dispose();
     super.dispose();
   }
@@ -169,6 +223,8 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   void _listenForDeepLinks() {
+    // Notification taps open their page the same way as other links.
+    PushNotifications.instance.attachOpener(_openUrl);
     final isMobile =
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
@@ -193,45 +249,154 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
 
   /// Opens [url] in the saved site it belongs to (or Primeshows).
   void _openUrl(String url) {
-    final host = Uri.tryParse(url)?.host ?? '';
-    final site = _store.siteForHost(host) ?? SiteStore.defaultSite;
-    _openSite(site, initialUrl: url);
+    final uri = Uri.tryParse(url);
+    final host = uri?.host ?? '';
+    final site =
+        _store.siteForHost(host) ??
+        (AppConfig.isAllowedHost(host) ? SiteStore.defaultSite : null);
+    if (site != null) {
+      _openSite(site, initialUrl: url);
+    } else if (uri != null && uri.host.isNotEmpty) {
+      // A notification link to a site that isn't saved: opened inside the
+      // app all the same, with an offer to add it.
+      final home = SiteStore.normalizeUrl(uri.origin) ?? uri.origin;
+      _openSite(
+        SavedSite.unsaved(url: home, name: SiteStore.defaultNameFor(home)),
+        initialUrl: url,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Actions
   // ---------------------------------------------------------------------------
 
-  Future<void> _openSite(SavedSite site, {String? initialUrl}) async {
+  Future<void> _openSite(
+    SavedSite site, {
+    String? initialUrl,
+    List<String>? groupSiteIds,
+  }) async {
+    final request = ++_openRequest;
+    _waitingToOpenSite = true;
     final navigator = Navigator.of(context);
     navigator.popUntil((route) => route.isFirst);
+    await SiteData.waitForCleanup();
+    if (!mounted || request != _openRequest) return;
+    _waitingToOpenSite = false;
+    AppTelemetry.instance.log(UsageEvent.linkOpened);
+    final groupExit = groupSiteIds == null ? null : Completer<void>();
     await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => WebShell(site: site, initialUrl: initialUrl),
+      linkBankRoute<void>(
+        context,
+        WebShell(
+          site: site,
+          initialUrl: initialUrl,
+          groupSiteIds: groupSiteIds,
+          onGroupExit: groupExit?.complete,
+        ),
       ),
     );
+    if (groupExit != null) await groupExit.future;
+    if (!mounted || request != _openRequest) return;
     // Back on this screen: restore its look (a site may have gone fullscreen).
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(LbTheme.pageOverlay);
     _maybeTour();
+    // After the user has watched something: ask once for notifications.
+    unawaited(PushNotifications.instance.maybeAskPermission());
+  }
+
+  void _openFolder(String folder) {
+    final sites = _store.sites.where((site) => site.folder == folder).toList();
+    if (sites.length < 2) return;
+    _openSite(sites.first, groupSiteIds: [for (final site in sites) site.id]);
   }
 
   Future<void> _add() async {
-    final saved = await showSiteEditor(context, store: _store);
+    final saved = await _showLinkEditor();
     if (saved) _snack('Link added');
     _maybeTour();
   }
 
+  String? _searchAddress(String value) {
+    if (value.length > 4096) return null;
+    final url = SiteStore.normalizeUrl(value);
+    if (url == null || Uri.parse(url).authority.contains('@')) return null;
+    return url;
+  }
+
+  Future<void> _useSearchAddress(String url) async {
+    FocusScope.of(context).unfocus();
+    final site = _store.siteForUrl(url);
+    if (site != null) {
+      unawaited(_openSite(site));
+      return;
+    }
+    final saved = await _showLinkEditor(initialUrl: url);
+    if (!saved || !mounted) return;
+    _search.clear();
+    setState(() {
+      _query = '';
+      _folder = null;
+    });
+    _snack('Link added');
+  }
+
+  Widget _searchAddressAction(String url, SavedSite? site) => LbGroup(
+    children: [
+      LbRow(
+        icon: site == null ? Icons.add_link_rounded : Icons.open_in_new_rounded,
+        title: site == null ? 'Add this link' : 'Open ${site.name}',
+        subtitle: displayUrl(url),
+        onTap: () => _useSearchAddress(url),
+      ),
+    ],
+  );
+
+  void _reorderPins() => Navigator.of(
+    context,
+  ).push(linkBankRoute<void>(context, PinOrderScreen(store: _store)));
+
+  Future<void> _copySearchLink(SavedSite site) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: site.url));
+      _snack('Link copied');
+    } on PlatformException {
+      _snack('Could not copy the link');
+    }
+  }
+
   Future<void> _edit(SavedSite site) async {
-    final saved = await showSiteEditor(context, store: _store, existing: site);
+    final saved = await _showLinkEditor(existing: site);
     if (saved) _snack('Link updated');
+  }
+
+  Future<bool> _showLinkEditor({
+    SavedSite? existing,
+    String? initialUrl,
+  }) async {
+    if (_editingLink || !mounted) return false;
+    _editingLink = true;
+    try {
+      return await showSiteEditor(
+        context,
+        store: _store,
+        existing: existing,
+        initialUrl: initialUrl,
+      );
+    } finally {
+      _editingLink = false;
+      if (AndroidEntryPoints.instance.hasEntries) {
+        unawaited(_handleAndroidEntries());
+      }
+    }
   }
 
   Future<void> _delete(SavedSite site) async {
     final ok = await confirmDeleteSite(context, site);
     if (!ok) return;
-    await SiteData.clearSite(site);
     await _store.remove(site.id);
+    if (!mounted) return;
     if (_folder != null && !_store.folders.contains(_folder)) {
       setState(() => _folder = null);
     }
@@ -251,10 +416,11 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
     onDelete: () => _delete(site),
   );
 
-  Future<void> _openPrivacy() async {
+  Future<void> _openSettings() async {
+    AppTelemetry.instance.log(UsageEvent.settingsOpened);
     await Navigator.push(
       context,
-      MaterialPageRoute<void>(builder: (_) => const PrivacyScreen()),
+      linkBankRoute<void>(context, SettingsScreen(onOpenLink: _openUrl)),
     );
     if (mounted && _folder != null && !_store.folders.contains(_folder)) {
       setState(() => _folder = null);
@@ -316,6 +482,24 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
     return null;
   }
 
+  Widget _addLinkButton({bool autofocus = false}) => FilledButton.icon(
+    autofocus: autofocus,
+    onPressed: _add,
+    style: _isTv
+        ? null
+        : FilledButton.styleFrom(
+            backgroundColor: LbColors.plum,
+            elevation: 0,
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(LbRadius.lg),
+            ),
+          ),
+    icon: Icon(Icons.add_rounded, size: _isTv ? null : 20),
+    label: const Text('Add link'),
+  );
+
   // ---------------------------------------------------------------------------
   // UI
   // ---------------------------------------------------------------------------
@@ -332,13 +516,46 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
         appBar: AppBar(
           toolbarHeight: _isTv ? 84 : 52,
           titleSpacing: pad,
-          title: LbWordmark(fontSize: _isTv ? 26 : 22, showSymbol: _isTv),
+          title: LbWordmark(fontSize: _isTv ? 26 : 22),
           actions: [
+            ListenableBuilder(
+              listenable: PushNotifications.instance,
+              builder: (context, _) {
+                final push = PushNotifications.instance;
+                // Only read the inbox once push is running.
+                if (!push.isAvailable) return const SizedBox.shrink();
+                return ListenableBuilder(
+                  listenable: push.inbox,
+                  builder: (context, _) {
+                    final unread = push.inbox.unreadCount;
+                    return IconButton(
+                      tooltip: unread == 0
+                          ? 'Notifications'
+                          : 'Notifications, $unread unread',
+                      iconSize: _isTv ? 32 : 24,
+                      onPressed: () => Navigator.push(
+                        context,
+                        linkBankRoute<void>(
+                          context,
+                          const NotificationsScreen(),
+                        ),
+                      ),
+                      icon: Badge(
+                        isLabelVisible: unread > 0,
+                        label: Text(unread > 99 ? '99+' : '$unread'),
+                        backgroundColor: LbColors.danger,
+                        child: const Icon(Icons.notifications_none_rounded),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
             IconButton(
-              tooltip: 'Privacy and security',
+              tooltip: 'Settings',
               iconSize: _isTv ? 32 : 24,
-              onPressed: _openPrivacy,
-              icon: const Icon(Icons.verified_user_outlined),
+              onPressed: _openSettings,
+              icon: const Icon(Icons.settings_outlined),
             ),
             SizedBox(width: pad - LbSpace.xs),
           ],
@@ -357,20 +574,8 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
                         total: 3,
                         title: 'Add more links',
                         body: 'Save another link whenever you like.',
-                        radius: LbRadius.pill,
-                        child: DecoratedBox(
-                          decoration: const BoxDecoration(
-                            borderRadius: BorderRadius.all(
-                              Radius.circular(LbRadius.pill),
-                            ),
-                            boxShadow: LbShadow.fab,
-                          ),
-                          child: FloatingActionButton.extended(
-                            onPressed: _add,
-                            icon: const Icon(Icons.add_rounded),
-                            label: const Text('Add link'),
-                          ),
-                        ),
+                        radius: LbRadius.lg,
+                        child: _addLinkButton(),
                       ),
               ),
         body: ListenableBuilder(
@@ -392,6 +597,9 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
 
   Widget _buildList(List<SavedSite> sites, double pad) {
     final shown = _filtered(sites);
+    final address = _searchAddress(_query);
+    final exact = address == null ? null : _store.siteForUrl(address);
+    if (exact != null && !shown.contains(exact)) shown.insert(0, exact);
     final folders = _store.folders;
     final browsing = _query.trim().isEmpty && _folder == null;
     final pinned = browsing ? _store.pinned : const <SavedSite>[];
@@ -417,8 +625,16 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
             hint:
                 'Search ${sites.length} ${sites.length == 1 ? 'link' : 'links'}',
             onChanged: (v) => setState(() => _query = v),
+            onSubmitted: (value) {
+              final url = _searchAddress(value);
+              if (url != null) _useSearchAddress(url);
+            },
           ),
         ),
+        if (address != null) ...[
+          const SizedBox(height: LbSpace.sm),
+          _searchAddressAction(address, exact),
+        ],
         if (folders.isNotEmpty) ...[
           const SizedBox(height: LbSpace.sm),
           _FolderChips(
@@ -434,7 +650,11 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
         ],
         if (pinned.isNotEmpty) ...[
           const SizedBox(height: LbSpace.section),
-          const LbSectionHeader(title: 'Pinned'),
+          LbSectionHeader(
+            title: 'Pinned',
+            actionLabel: pinned.length > 1 ? 'Reorder' : null,
+            onAction: _reorderPins,
+          ),
           const SizedBox(height: LbSpace.sm),
           LayoutBuilder(
             builder: (context, c) {
@@ -489,9 +709,14 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
         const SizedBox(height: LbSpace.section),
         LbSectionHeader(
           title: _folder ?? (_query.trim().isEmpty ? 'All links' : 'Results'),
+          actionLabel:
+              _folder != null && _query.trim().isEmpty && shown.length > 1
+              ? 'Open as tabs'
+              : null,
+          onAction: _folder == null ? null : () => _openFolder(_folder!),
         ),
         const SizedBox(height: LbSpace.sm),
-        if (shown.isEmpty)
+        if (shown.isEmpty && address == null)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: LbSpace.lg),
             child: Text(
@@ -502,7 +727,7 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
               style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
           )
-        else
+        else if (shown.isNotEmpty)
           LbGroup(
             children: [
               for (final (i, site) in shown.indexed)
@@ -519,6 +744,9 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
                         : null,
                     onOpen: () => _openSite(site),
                     onEdit: () => _edit(site),
+                    onCopy: _query.trim().isEmpty
+                        ? null
+                        : () => _copySearchLink(site),
                     onDelete: () => _delete(site),
                     onTogglePin: () => _togglePin(site),
                   ),
@@ -566,7 +794,19 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
             pad,
             LbSpace.xs,
           ),
-          sliver: SliverToBoxAdapter(child: LbSectionHeader(title: title)),
+          sliver: SliverToBoxAdapter(
+            child: LbSectionHeader(
+              title: title,
+              actionLabel: si == 0 && pinned.length > 1
+                  ? 'Reorder'
+                  : list.length > 1 && list.every((s) => s.folder == title)
+                  ? 'Open as tabs'
+                  : null,
+              onAction: si == 0 && pinned.isNotEmpty
+                  ? _reorderPins
+                  : () => _openFolder(title),
+            ),
+          ),
         ),
       );
       final count = list.length + (last ? 1 : 0);
@@ -629,6 +869,7 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
   }
 
   Widget _buildEmpty() {
+    final address = _searchAddress(_query);
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(LbSpace.xxl),
@@ -645,6 +886,22 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
               style: LbType.body.copyWith(color: LbColors.textSecondary),
             ),
             const SizedBox(height: LbSpace.xl),
+            if (!_isTv) ...[
+              _SearchField(
+                controller: _search,
+                hint: 'Paste a web address',
+                onChanged: (value) => setState(() => _query = value),
+                onSubmitted: (value) {
+                  final url = _searchAddress(value);
+                  if (url != null) _useSearchAddress(url);
+                },
+              ),
+              if (address != null) ...[
+                const SizedBox(height: LbSpace.sm),
+                _searchAddressAction(address, null),
+              ],
+              const SizedBox(height: LbSpace.md),
+            ],
             _tourStep(
               key: _tourAdd,
               step: 1,
@@ -655,12 +912,8 @@ class _SitesHomeState extends State<SitesHome> with WidgetsBindingObserver {
                         'like an app.'
                   : "Type or paste a website's address. It opens full "
                         'screen here, like an app.',
-              child: FilledButton.icon(
-                autofocus: true,
-                onPressed: _add,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Add link'),
-              ),
+              radius: _isTv ? LbRadius.md : LbRadius.lg,
+              child: _addLinkButton(autofocus: true),
             ),
           ],
         ),
@@ -751,11 +1004,13 @@ class _SearchField extends StatelessWidget {
     required this.controller,
     required this.hint,
     required this.onChanged,
+    this.onSubmitted,
   });
 
   final TextEditingController controller;
   final String hint;
   final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onSubmitted;
 
   @override
   Widget build(BuildContext context) {
@@ -764,6 +1019,7 @@ class _SearchField extends StatelessWidget {
       child: TextField(
         controller: controller,
         onChanged: onChanged,
+        onSubmitted: onSubmitted,
         textInputAction: TextInputAction.search,
         style: LbType.input,
         decoration: InputDecoration(

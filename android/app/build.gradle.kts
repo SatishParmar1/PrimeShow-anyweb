@@ -7,6 +7,21 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Push notifications: Firebase reads android/app/google-services.json (from
+// your Firebase project, see SETUP.md). Without the file the plugin is not
+// applied and the app builds and runs with push turned off.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+}
+
+dependencies {
+    // Match the BoM used by this project's firebase_core 5.1.0.
+    implementation(platform("com.google.firebase:firebase-bom:35.1.0"))
+    implementation("com.google.firebase:firebase-analytics")
+    implementation("com.google.firebase:firebase-crashlytics")
+}
 // Release signing: fill in android/key.properties (see README). Until every
 // value is set, APKs are signed with the debug key (fine for testing on your
 // own devices) and the Play bundle refuses to build.
@@ -31,7 +46,7 @@ gradle.taskGraph.whenReady {
 }
 
 android {
-    namespace = "com.example.prime"
+    namespace = "com.link.bank"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -40,12 +55,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
-    }
-
     defaultConfig {
-        applicationId = "org.primeshows.primeshows"
+        applicationId = "com.link.bank"
         // Lowest Android version the Flutter engine can run on
         // (API 24 / Android 7.0 with Flutter 3.35+). Covers phones and Android TVs.
         minSdk = flutter.minSdkVersion
@@ -73,6 +84,14 @@ android {
                 signingConfigs.getByName("debug")
             }
         }
+    }
+}
+
+// Kotlin 2.3 (needed by the Firebase Android SDK) replaced kotlinOptions with
+// compilerOptions; same JVM 11 target as compileOptions above.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
     }
 }
 

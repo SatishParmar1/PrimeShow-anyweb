@@ -14,15 +14,27 @@ class LinkRail extends StatelessWidget {
     required this.current,
     required this.onLobby,
     required this.onSelect,
+    this.groupSiteIds,
   });
 
   final SavedSite current;
   final VoidCallback onLobby;
   final ValueChanged<SavedSite> onSelect;
+  final List<String>? groupSiteIds;
 
   static const double width = 76;
 
   List<SavedSite> _ordered(SiteStore store) {
+    final group = groupSiteIds;
+    if (group != null) {
+      return [
+        for (final id in group)
+          if (id == current.id)
+            current
+          else if (store.byId(id) case final site?)
+            site,
+      ];
+    }
     final out = <SavedSite>[];
     void add(SavedSite s) {
       if (!out.any((o) => o.id == s.id)) out.add(s);

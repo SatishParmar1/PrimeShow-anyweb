@@ -96,9 +96,9 @@ class _SiteSettingsScreenState extends State<SiteSettingsScreen> {
                   onTap: () async {
                     await Navigator.push(
                       context,
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            CookiesScreen(only: _site, backLabel: _site.name),
+                      linkBankRoute<void>(
+                        context,
+                        CookiesScreen(only: _site, backLabel: _site.name),
                       ),
                     );
                     _countCookies();

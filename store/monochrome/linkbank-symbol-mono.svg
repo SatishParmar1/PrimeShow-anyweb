@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="85 78 1830 848" role="img" aria-label="LinkBank">
+  <defs>
+    <path id="loop" fill-rule="evenodd" d="M701.1 502C881.1 254.6 1174.3 78.7 1462.8 78.7C1708.2 78.7 1914.8 217.4 1914.8 502C1914.8 786.6 1708.2 925.3 1462.8 925.3C1174.3 925.3 881.1 749.4 701.1 502ZM1104.1 502C1240.2 371.3 1384.4 352 1447.6 352C1525.2 352 1616.6 393.6 1616.6 502C1616.6 610.4 1525.2 652 1447.6 652C1384.4 652 1240.2 632.7 1104.1 502Z"/>
+    <path id="key" d="M963 480L1037 480L1053 598L947 598ZM1070 430A70 70 0 1 1 930 430A70 70 0 1 1 1070 430Z"/>
+    <mask id="back" maskUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1004">
+      <rect width="2000" height="1004" fill="#fff"/><use href="#loop" fill="#000"/>
+    </mask>
+    <mask id="front" maskUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1004">
+      <rect width="2000" height="1004" fill="#fff"/><use href="#key" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#back)"><use href="#loop" transform="matrix(-1 0 0 1 2000 0)" fill="#190019" fill-opacity=".55"/></g>
+  <g mask="url(#front)"><use href="#loop" fill="#190019"/></g>
+</svg>

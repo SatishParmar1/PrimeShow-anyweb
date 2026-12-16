@@ -2,6 +2,7 @@
 library;
 
 export 'lb_theme.dart';
+export 'lb_routes.dart';
 export 'lb_tokens.dart';
 export 'widgets/lb_focus_frame.dart';
 export 'widgets/lb_group.dart';

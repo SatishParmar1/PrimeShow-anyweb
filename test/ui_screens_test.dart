@@ -35,7 +35,7 @@ void main() {
         await tapText(t, 'Add link');
         await shot(t, '${s.name}/03-add-link');
         // Saving with nothing typed shows the field's error.
-        await tapText(t, 'Save', last: true);
+        await tapText(t, s.tv ? 'Save' : 'Save link', last: true);
         await shot(t, '${s.name}/03-add-link-error');
       });
 
@@ -62,14 +62,21 @@ void main() {
       testWidgets('privacy screens', (t) async {
         await resetApp(toursSeen: true);
         await startApp(t, screen: s);
-        await tapTooltip(t, 'Privacy and security');
+        await tapTooltip(t, 'Settings');
+        await shot(t, '${s.name}/07-settings');
+        await tapText(t, 'Privacy and security');
         await shot(t, '${s.name}/07-privacy');
         await tapText(t, 'Redirect rules');
         await shot(t, '${s.name}/08-redirect-rules');
         await pressBack(t);
+        await pressBack(t);
         await tapText(t, 'Cookies and site data');
         await shot(t, '${s.name}/09-cookies');
         await pressBack(t);
+        await t.scrollUntilVisible(
+          find.text('Erase all links and site data'),
+          160,
+        );
         await tapText(t, 'Erase all links and site data');
         await shot(t, '${s.name}/10-erase-dialog');
       });

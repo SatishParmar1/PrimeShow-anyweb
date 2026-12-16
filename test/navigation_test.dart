@@ -1,18 +1,10 @@
-import 'dart:convert';
-
-import 'package:flutter/services.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prime/main.dart';
-import 'package:prime/models/saved_site.dart';
-import 'package:prime/services/first_run.dart';
 import 'package:prime/services/privacy_store.dart';
-import 'package:prime/services/site_icons.dart';
-import 'package:prime/services/site_nav_store.dart';
 import 'package:prime/services/site_store.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'fake_webview.dart';
+import 'harness.dart';
 
 /// Lets animations and post-frame work run, frame by frame.
 Future<void> _settle(WidgetTester t) async {
@@ -39,46 +31,10 @@ Future<void> _start(WidgetTester t) async {
 }
 
 void main() {
-  setUp(() async {
-    InAppWebViewPlatform.instance = FakeWebViewPlatform();
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    for (final channel in [
-      'com.llfbandit.app_links/events',
-      'com.llfbandit.app_links/messages',
-    ]) {
-      messenger.setMockMethodCallHandler(
-        MethodChannel(channel),
-        (_) async => null,
-      );
-    }
-    SharedPreferences.setMockInitialValues({
-      'intro_seen_v1': true,
-      'saved_sites_v1': jsonEncode([
-        const SavedSite(
-          id: '1',
-          name: 'Daybook',
-          url: 'https://daybook.example.com/',
-          pinned: true,
-          folder: 'Work',
-        ).toJson(),
-        const SavedSite(
-          id: '2',
-          name: 'Board',
-          url: 'https://board.example.com/',
-        ).toJson(),
-      ]),
-    });
-    await FirstRun.init();
-    await SiteNavStore.init();
-    await SiteIcons.instance.init();
-    await PrivacyStore.instance.init();
-    await SiteStore.instance.load();
-  });
-
   testWidgets('opening a site and coming back keeps the Lobby intact', (
     t,
   ) async {
+    await resetApp();
     await _start(t);
     await _skipTours(t);
 
@@ -107,6 +63,7 @@ void main() {
   testWidgets('the Lobby tour runs every step over Pinned and Recent', (
     t,
   ) async {
+    await resetApp();
     await SiteStore.instance.markOpened('2');
     await _start(t);
     var steps = 0;
@@ -127,15 +84,20 @@ void main() {
   });
 
   testWidgets('Privacy, the pinned sheet and folder chips', (t) async {
+    await resetApp();
     await _start(t);
     await _skipTours(t);
 
-    await t.tap(find.byTooltip('Privacy and security'));
+    await t.tap(find.byTooltip('Settings'));
     await _settle(t);
-    expect(find.text('Nothing leaves this device'), findsOneWidget);
+    await t.tap(find.text('Privacy and security'));
+    await _settle(t);
+    expect(find.text('Saved links stay on this device'), findsOneWidget);
     await t.tap(find.text('Block ads and trackers'));
     await _settle(t);
     expect(PrivacyStore.instance.blockAds, isFalse);
+    await t.tap(find.text('Settings'));
+    await _settle(t);
     await t.tap(find.text('Links'));
     await _settle(t);
 

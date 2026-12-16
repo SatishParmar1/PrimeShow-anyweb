@@ -105,7 +105,7 @@ class _IntroScreenState extends State<IntroScreen> {
                   padding: EdgeInsets.symmetric(horizontal: pad),
                   child: Row(
                     children: [
-                      LbWordmark(fontSize: _isTv ? 26 : 22, showSymbol: _isTv),
+                      LbWordmark(fontSize: _isTv ? 26 : 22),
                       const Spacer(),
                       if (!_isLast)
                         TextButton(

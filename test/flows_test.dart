@@ -46,7 +46,7 @@ void main() {
       await skipTours(t);
       await tapText(t, 'Add link');
       await t.enterText(_sheetField(0), 'net11.cc');
-      await tapText(t, 'Save', last: true);
+      await tapText(t, 'Save link');
       expect(SiteStore.instance.sites.single.url, contains('net11.cc'));
       await skipTours(t);
 
@@ -78,21 +78,21 @@ void main() {
       await resetApp(toursSeen: true);
       await startApp(t);
       await tapText(t, 'Add link');
-      await tapText(t, 'Save', last: true);
+      await tapText(t, 'Save link');
       expect(find.text('Enter a web address'), findsOneWidget);
 
       await t.enterText(_sheetField(0), 'not a site');
-      await tapText(t, 'Save', last: true);
+      await tapText(t, 'Save link');
       expect(
         find.text('Enter a valid web address, e.g. example.com'),
         findsOneWidget,
       );
 
       await t.enterText(_sheetField(0), 'board.example.com');
-      await tapText(t, 'Save', last: true);
+      await tapText(t, 'Save link');
       expect(find.text('This link is already saved'), findsOneWidget);
 
-      await tapText(t, 'Cancel');
+      await pressBack(t);
       expect(SiteStore.instance.sites, hasLength(2));
     });
 
@@ -101,11 +101,17 @@ void main() {
       await startApp(t);
       await tapText(t, 'Add link');
       await t.enterText(_sheetField(0), 'https://notes.example.org/today');
-      await t.enterText(_sheetField(1), 'Notes');
-      await tapText(t, 'Folder');
+      await settle(t);
+      expect(find.text('Preview'), findsOneWidget);
+      expect(find.text('Block ads and trackers'), findsNothing);
+      await tapText(t, 'None', last: true);
       await t.enterText(find.byType(TextField).last, 'Fun');
       await tapTooltip(t, 'Add folder');
-      await tapText(t, 'Save', last: true);
+      await tapText(t, 'Advanced settings');
+      await t.ensureVisible(_sheetField(1));
+      await t.enterText(_sheetField(1), 'Notes');
+      await tapText(t, 'Advanced settings');
+      await tapText(t, 'Save link');
 
       final notes = SiteStore.instance.sites.firstWhere(
         (s) => s.name == 'Notes',
@@ -178,7 +184,11 @@ void main() {
       await resetApp(toursSeen: true);
       await SiteStore.instance.markOpened('2');
       await startApp(t);
-      await tapTooltip(t, 'Privacy and security');
+      await tapTooltip(t, 'Settings');
+      await tapText(t, 'Back up links');
+      expect(find.text('Export links'), findsOneWidget);
+      await pressBack(t);
+      await tapText(t, 'Privacy and security');
 
       await tapText(t, 'Block third-party cookies');
       expect(PrivacyStore.instance.blockThirdPartyCookies, isTrue);
@@ -187,6 +197,7 @@ void main() {
       expect(find.text('No rules yet'), findsOneWidget);
       await pressBack(t);
 
+      await pressBack(t);
       await tapText(t, 'Cookies and site data');
       expect(find.text('Cookies and site data'), findsWidgets);
       await pressBack(t);
@@ -253,7 +264,7 @@ void main() {
       await tapText(t, 'Cancel');
 
       await _openMenu(t);
-      await tapText(t, 'Lobby');
+      await tapText(t, 'My links');
       expect(find.byType(WebShell), findsNothing);
       expect(find.byType(SitesHome), findsOneWidget);
     });

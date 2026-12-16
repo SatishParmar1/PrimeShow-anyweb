@@ -13,11 +13,16 @@ import 'package:prime/main.dart';
 import 'package:prime/models/saved_site.dart';
 import 'package:prime/services/first_run.dart';
 import 'package:prime/services/privacy_store.dart';
+import 'package:prime/services/site_data.dart';
 import 'package:prime/services/site_icons.dart';
 import 'package:prime/services/site_nav_store.dart';
 import 'package:prime/services/site_store.dart';
 import 'package:prime/utils/app_device.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 import 'fake_webview.dart';
 
@@ -49,7 +54,8 @@ List<SavedSite> get seedSites => const [
   SavedSite(id: '2', name: 'Board', url: 'https://board.example.com/'),
 ];
 
-/// Fresh app state before each test.
+/// Fresh app state before each test. Call it inside the test body, not in
+/// setUp: the stores' queues must belong to the test's own fake-async zone.
 Future<void> resetApp({
   List<SavedSite>? sites,
   bool introSeen = true,
@@ -58,6 +64,11 @@ Future<void> resetApp({
   InAppWebViewPlatform.instance = FakeWebViewPlatform();
   FakeWeb.reset();
   AppDevice.isTv = false;
+  SiteStore.instance.resetForTest();
+  SiteData.resetForTest();
+  // AppTelemetry and the notification inbox read their values from here.
+  SharedPreferencesAsyncPlatform.instance =
+      InMemorySharedPreferencesAsync.empty();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   for (final channel in [

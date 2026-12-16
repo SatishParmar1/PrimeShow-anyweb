@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../design/design.dart';
 import '../models/saved_site.dart';
 import '../models/site_settings.dart';
+import '../services/app_telemetry.dart';
 import '../services/privacy_store.dart';
 import '../services/site_store.dart';
 import '../utils/app_device.dart';
@@ -16,6 +17,8 @@ const Map<ShortcutActivator, Intent> _dpadShortcuts = {
 };
 
 /// Add a new website, or update [existing]. Returns true when saved.
+/// [initialUrl] fills the address of a new link (e.g. one opened from a
+/// notification).
 ///
 /// A blush sheet from the bottom on phones and tablets, a centred dialog on
 /// TV.
@@ -23,8 +26,13 @@ Future<bool> showSiteEditor(
   BuildContext context, {
   required SiteStore store,
   SavedSite? existing,
+  String? initialUrl,
 }) async {
-  final editor = _SiteEditor(store: store, existing: existing);
+  final editor = _SiteEditor(
+    store: store,
+    existing: existing,
+    initialUrl: initialUrl,
+  );
   final bool? saved;
   if (AppDevice.isTv) {
     saved = await showDialog<bool>(
@@ -51,14 +59,26 @@ Future<bool> showSiteEditor(
       isScrollControlled: true,
       showDragHandle: true,
       useSafeArea: true,
-      builder: (context) => Padding(
+      sheetAnimationStyle: linkBankSheetMotion(context),
+      builder: (context) => AnimatedPadding(
+        duration: existing != null || MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
         padding: EdgeInsets.fromLTRB(
           LbSpace.page,
           0,
           LbSpace.page,
-          LbSpace.xl + MediaQuery.viewInsetsOf(context).bottom,
+          (existing == null ? LbSpace.sm : LbSpace.xl) +
+              MediaQuery.viewInsetsOf(context).bottom,
         ),
-        child: editor,
+        child: existing == null
+            ? SafeArea(
+                top: false,
+                minimum: const EdgeInsets.only(bottom: 8),
+                child: editor,
+              )
+            : editor,
       ),
     );
   }
@@ -93,10 +113,11 @@ Future<bool> confirmDeleteSite(BuildContext context, SavedSite site) async {
 }
 
 class _SiteEditor extends StatefulWidget {
-  const _SiteEditor({required this.store, this.existing});
+  const _SiteEditor({required this.store, this.existing, this.initialUrl});
 
   final SiteStore store;
   final SavedSite? existing;
+  final String? initialUrl;
 
   @override
   State<_SiteEditor> createState() => _SiteEditorState();
@@ -107,7 +128,10 @@ class _SiteEditorState extends State<_SiteEditor> {
     text: widget.existing?.name ?? '',
   );
   late final TextEditingController _url = TextEditingController(
-    text: widget.existing?.url ?? '',
+    text: widget.existing?.url ?? widget.initialUrl ?? '',
+  );
+  late final TextEditingController _startPage = TextEditingController(
+    text: widget.existing?.startPage ?? '',
   );
   final _formKey = GlobalKey<FormState>();
   String? _urlError;
@@ -122,6 +146,7 @@ class _SiteEditorState extends State<_SiteEditor> {
   SavedSite? _preview;
 
   bool get _isEdit => widget.existing != null;
+  bool get _compactAdd => !_isEdit && !AppDevice.isTv;
 
   @override
   void initState() {
@@ -149,6 +174,7 @@ class _SiteEditorState extends State<_SiteEditor> {
   void dispose() {
     _name.dispose();
     _url.dispose();
+    _startPage.dispose();
     super.dispose();
   }
 
@@ -174,6 +200,7 @@ class _SiteEditorState extends State<_SiteEditor> {
             name: _name.text,
             url: _url.text,
             folder: _folder,
+            startPage: _startPage.text,
           )
         : await widget.store.add(
             name: _name.text,
@@ -185,6 +212,7 @@ class _SiteEditorState extends State<_SiteEditor> {
 
     switch (result) {
       case SiteSaveResult.saved:
+        if (!_isEdit) AppTelemetry.instance.log(UsageEvent.linkSaved);
         final id = _isEdit ? widget.existing!.id : widget.store.lastAdded?.id;
         if (id != null) {
           final site = widget.store.byId(id);
@@ -214,163 +242,263 @@ class _SiteEditorState extends State<_SiteEditor> {
       shortcuts: _dpadShortcuts,
       child: Form(
         key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              LbSheetHeader(
-                title: _isEdit ? 'Update link' : 'Add link',
-                onCancel: _saving ? null : () => Navigator.pop(context, false),
-                actionLabel: _isEdit ? 'Update' : 'Save',
-                onAction: _saving ? null : _save,
-                busy: _saving,
-              ),
-              const SizedBox(height: LbSpace.xs),
-              const _FieldLabel('Web address'),
-              const SizedBox(height: LbSpace.xs),
-              Semantics(
-                label: 'Web address',
-                child: TextFormField(
-                  controller: _url,
-                  autofocus: true,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  textInputAction: TextInputAction.next,
-                  style: LbType.input,
-                  decoration: InputDecoration(
-                    hintText: 'example.com',
-                    errorText: _urlError,
-                    prefixIcon: const Icon(Icons.language_rounded, size: 20),
-                  ),
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) {
-                      return 'Enter a web address';
-                    }
-                    if (SiteStore.normalizeUrl(v) == null) {
-                      return 'Enter a valid web address, e.g. example.com';
-                    }
-                    return null;
-                  },
-                  onChanged: (_) {
-                    if (_urlError != null) setState(() => _urlError = null);
-                  },
-                ),
-              ),
-              if (_preview != null) ...[
-                const SizedBox(height: LbSpace.sm),
-                _PreviewCard(site: _preview!),
-              ],
-              const SizedBox(height: LbSpace.lg),
-              const _FieldLabel('Name (optional)'),
-              const SizedBox(height: LbSpace.xs),
-              Semantics(
-                label: 'Name (optional)',
-                child: TextFormField(
-                  controller: _name,
-                  textCapitalization: TextCapitalization.words,
-                  textInputAction: TextInputAction.done,
-                  maxLength: 40,
-                  style: LbType.input,
-                  decoration: const InputDecoration(
-                    hintText: 'Taken from the address if empty',
-                    counterText: '',
-                    prefixIcon: Icon(Icons.label_outline_rounded, size: 20),
-                  ),
-                  onFieldSubmitted: (_) => _save(),
-                ),
-              ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(child: _buildFields()),
+            if (_compactAdd) ...[
               const SizedBox(height: LbSpace.sm),
-              LbGroup(
-                children: [
-                  LbRow(
-                    icon: Icons.folder_outlined,
-                    title: 'Folder',
-                    value: _folder ?? 'None',
-                    onTap: _pickFolder,
-                  ),
-                ],
-              ),
-              const LbGroupLabel('Sign-in'),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  // Room around the words, which wrap centred when the text
-                  // is large or the screen narrow.
-                  style: SegmentedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: LbSpace.sm,
-                      vertical: LbSpace.xs,
-                    ),
-                  ),
-                  segments: const [
-                    ButtonSegment(
-                      value: true,
-                      label: Text(
-                        'Stay signed in',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      label: Text(
-                        'Private session',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ],
-                  selected: {_settings.keepSignedIn},
-                  onSelectionChanged: (s) => setState(
-                    () => _settings = _settings.copyWith(keepSignedIn: s.first),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: LbColors.plum,
+                  minimumSize: const Size(0, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(LbRadius.lg),
                   ),
                 ),
-              ),
-              const SizedBox(height: LbSpace.xs),
-              Text(
-                _settings.keepSignedIn
-                    ? 'Cookies stay on this device and are never synced.'
-                    : "This site's cookies and data are deleted when you "
-                          'leave it.',
-                style: LbType.caption,
-              ),
-              const LbGroupLabel('Protection'),
-              LbGroup(
-                children: [
-                  LbSwitchRow(
-                    icon: Icons.shield_outlined,
-                    title: 'Block ads and trackers',
-                    value: _settings.blockAds,
-                    onChanged: (v) => setState(() {
-                      _adsTouched = true;
-                      _settings = _settings.copyWith(blockAds: v);
-                    }),
-                  ),
-                  LbSwitchRow(
-                    icon: Icons.alt_route_rounded,
-                    title: 'Block redirects to other sites',
-                    value: _settings.blockRedirects,
-                    onChanged: (v) => setState(
-                      () => _settings = _settings.copyWith(blockRedirects: v),
-                    ),
-                  ),
-                ],
+                onPressed: _saving ? null : _save,
+                child: Text(_saving ? 'Saving…' : 'Save link'),
               ),
             ],
-          ),
+          ],
         ),
       ),
     );
   }
+
+  Widget _buildFields() => SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_compactAdd)
+          Semantics(
+            header: true,
+            child: Text('Add link', style: LbType.section),
+          )
+        else
+          LbSheetHeader(
+            title: _isEdit ? 'Update link' : 'Add link',
+            onCancel: _saving ? null : () => Navigator.pop(context, false),
+            actionLabel: _isEdit ? 'Update' : 'Save',
+            onAction: _saving ? null : _save,
+            busy: _saving,
+          ),
+        const SizedBox(height: LbSpace.xs),
+        _FieldLabel(_compactAdd ? 'Website address' : 'Web address'),
+        const SizedBox(height: LbSpace.xs),
+        Semantics(
+          label: _compactAdd ? 'Website address' : 'Web address',
+          child: TextFormField(
+            controller: _url,
+            autofocus: !_compactAdd,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
+            textInputAction: _compactAdd
+                ? TextInputAction.done
+                : TextInputAction.next,
+            style: LbType.input,
+            decoration: InputDecoration(
+              hintText: 'example.com',
+              errorText: _urlError,
+              prefixIcon: Icon(
+                _compactAdd ? Icons.link_rounded : Icons.language_rounded,
+                size: 20,
+              ),
+            ),
+            validator: (v) {
+              if (v == null || v.trim().isEmpty) {
+                return 'Enter a web address';
+              }
+              if (SiteStore.normalizeUrl(v) == null) {
+                return 'Enter a valid web address, e.g. example.com';
+              }
+              return null;
+            },
+            onChanged: (_) {
+              if (_urlError != null) setState(() => _urlError = null);
+            },
+            onFieldSubmitted: _compactAdd ? (_) => _save() : null,
+          ),
+        ),
+        if (_preview != null) ...[
+          const SizedBox(height: LbSpace.sm),
+          if (_compactAdd) const _FieldLabel('Preview'),
+          _PreviewCard(site: _preview!, compact: _compactAdd),
+        ],
+        if (!_compactAdd) ..._nameFields(),
+        if (_compactAdd) ...[
+          const SizedBox(height: LbSpace.sm),
+          const _FieldLabel('Folder'),
+          const SizedBox(height: LbSpace.xs),
+          OutlinedButton(
+            onPressed: _pickFolder,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: LbSpace.sm),
+              minimumSize: const Size(0, 48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(LbRadius.lg),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.folder_outlined, size: 20),
+                const SizedBox(width: LbSpace.xs),
+                Expanded(child: Text(_folder ?? 'None', style: LbType.body)),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+              ],
+            ),
+          ),
+          const SizedBox(height: LbSpace.sm),
+          ExpansionTile(
+            dense: true,
+            maintainState: true,
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            tilePadding: EdgeInsets.zero,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: const Icon(Icons.tune_rounded, size: 20),
+            title: Text('Advanced settings', style: LbType.bodyMedium),
+            children: [..._nameFields(), ..._privacyFields()],
+          ),
+        ] else ...[
+          _legacyFolder(),
+          if (_isEdit) ..._startPageFields(),
+          ..._privacyFields(),
+        ],
+      ],
+    ),
+  );
+
+  List<Widget> _nameFields() => [
+    const SizedBox(height: LbSpace.lg),
+    const _FieldLabel('Name (optional)'),
+    const SizedBox(height: LbSpace.xs),
+    Semantics(
+      label: 'Name (optional)',
+      child: TextFormField(
+        controller: _name,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: TextInputAction.done,
+        maxLength: 40,
+        style: LbType.input,
+        decoration: const InputDecoration(
+          hintText: 'Taken from the address if empty',
+          counterText: '',
+          prefixIcon: Icon(Icons.label_outline_rounded, size: 20),
+        ),
+        onFieldSubmitted: (_) => _save(),
+      ),
+    ),
+    const SizedBox(height: LbSpace.sm),
+  ];
+
+  Widget _legacyFolder() => LbGroup(
+    children: [
+      LbRow(
+        icon: Icons.folder_outlined,
+        title: 'Folder',
+        value: _folder ?? 'None',
+        onTap: _pickFolder,
+      ),
+    ],
+  );
+
+  List<Widget> _startPageFields() => [
+    const SizedBox(height: LbSpace.lg),
+    const _FieldLabel('Start page (optional)'),
+    const SizedBox(height: LbSpace.xs),
+    TextFormField(
+      controller: _startPage,
+      keyboardType: TextInputType.url,
+      autocorrect: false,
+      enableSuggestions: false,
+      style: LbType.input,
+      decoration: const InputDecoration(
+        hintText: 'https://example.com/dashboard',
+        prefixIcon: Icon(Icons.home_outlined, size: 20),
+      ),
+      validator: (value) {
+        if (value == null || value.trim().isEmpty) return null;
+        if (_preview?.validStartPage(value) == null) {
+          return 'Enter a full address on this website';
+        }
+        return null;
+      },
+    ),
+  ];
+
+  List<Widget> _privacyFields() => [
+    const LbGroupLabel('Sign-in'),
+    SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<bool>(
+        showSelectedIcon: false,
+        // Room around the words, which wrap centred when the text
+        // is large or the screen narrow.
+        style: SegmentedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(
+            horizontal: LbSpace.sm,
+            vertical: LbSpace.xs,
+          ),
+        ),
+        segments: const [
+          ButtonSegment(
+            value: true,
+            label: Text('Stay signed in', textAlign: TextAlign.center),
+          ),
+          ButtonSegment(
+            value: false,
+            label: Text('Private session', textAlign: TextAlign.center),
+          ),
+        ],
+        selected: {_settings.keepSignedIn},
+        onSelectionChanged: (s) => setState(
+          () => _settings = _settings.copyWith(keepSignedIn: s.first),
+        ),
+      ),
+    ),
+    const SizedBox(height: LbSpace.xs),
+    Text(
+      _settings.keepSignedIn
+          ? 'Cookies stay on this device and are never synced.'
+          : "This site's cookies and data are deleted when you "
+                'leave it.',
+      style: LbType.caption,
+    ),
+    const LbGroupLabel('Protection'),
+    LbGroup(
+      children: [
+        LbSwitchRow(
+          icon: Icons.shield_outlined,
+          title: 'Block ads and trackers',
+          value: _settings.blockAds,
+          onChanged: (v) => setState(() {
+            _adsTouched = true;
+            _settings = _settings.copyWith(blockAds: v);
+          }),
+        ),
+        LbSwitchRow(
+          icon: Icons.alt_route_rounded,
+          title: 'Block redirects to other sites',
+          value: _settings.blockRedirects,
+          onChanged: (v) =>
+              setState(() => _settings = _settings.copyWith(blockRedirects: v)),
+        ),
+      ],
+    ),
+  ];
 }
 
 /// The link as it will look: tile, name, address and whether the
 /// connection is secure.
 class _PreviewCard extends StatelessWidget {
-  const _PreviewCard({required this.site});
+  const _PreviewCard({required this.site, this.compact = false});
 
   final SavedSite site;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -378,7 +506,7 @@ class _PreviewCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(LbSpace.sm),
       decoration: BoxDecoration(
-        color: LbColors.card,
+        color: compact ? Colors.transparent : LbColors.card,
         borderRadius: BorderRadius.circular(LbRadius.xl),
       ),
       child: Row(
@@ -409,34 +537,35 @@ class _PreviewCard extends StatelessWidget {
               ],
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: LbSpace.xs,
-              vertical: 3,
-            ),
-            decoration: BoxDecoration(
-              color: secure ? LbColors.allowedBg : LbColors.dangerBg,
-              borderRadius: BorderRadius.circular(LbRadius.sm),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  secure ? Icons.lock_rounded : Icons.lock_open_rounded,
-                  size: 12,
-                  color: secure ? LbColors.allowed : LbColors.danger,
-                ),
-                const SizedBox(width: LbSpace.xxs),
-                Text(
-                  secure ? 'Secure' : 'Not secure',
-                  style: LbType.tiny.copyWith(
+          if (!compact)
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: LbSpace.xs,
+                vertical: 3,
+              ),
+              decoration: BoxDecoration(
+                color: secure ? LbColors.allowedBg : LbColors.dangerBg,
+                borderRadius: BorderRadius.circular(LbRadius.sm),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    secure ? Icons.lock_rounded : Icons.lock_open_rounded,
+                    size: 12,
                     color: secure ? LbColors.allowed : LbColors.danger,
-                    fontWeight: FontWeight.w600,
                   ),
-                ),
-              ],
+                  const SizedBox(width: LbSpace.xxs),
+                  Text(
+                    secure ? 'Secure' : 'Not secure',
+                    style: LbType.tiny.copyWith(
+                      color: secure ? LbColors.allowed : LbColors.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );

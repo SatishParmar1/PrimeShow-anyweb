@@ -3,8 +3,17 @@ import 'package:shimmer/shimmer.dart';
 
 import '../design/design.dart';
 import '../models/saved_site.dart';
+import '../services/android_entry_points.dart';
 import '../services/privacy_store.dart';
 import '../services/site_icons.dart';
+
+Future<void> _requestHomeShortcut(BuildContext context, SavedSite site) async {
+  final requested = await AndroidEntryPoints.instance.pinShortcut(site);
+  if (!context.mounted || requested) return;
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(const SnackBar(content: Text('Could not request a shortcut')));
+}
 
 /// The square icon of a saved site.
 class SiteAvatar extends StatelessWidget {
@@ -104,24 +113,37 @@ class _SiteMenuButton extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     this.onTogglePin,
+    this.onCopy,
+    this.onOpen,
   });
 
   final SavedSite site;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback? onTogglePin;
+  final VoidCallback? onCopy;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<String>(
       tooltip: 'Options for ${site.name}',
       position: PopupMenuPosition.under,
-      onSelected: (value) {
+      onSelected: (value) async {
+        if (value == 'open') onOpen?.call();
+        if (value == 'copy') onCopy?.call();
         if (value == 'pin') onTogglePin?.call();
         if (value == 'edit') onEdit();
         if (value == 'delete') onDelete();
+        if (value == 'shortcut') {
+          await _requestHomeShortcut(context, site);
+        }
       },
       itemBuilder: (context) => [
+        if (onCopy != null) ...[
+          const PopupMenuItem(value: 'open', child: Text('Open')),
+          const PopupMenuItem(value: 'copy', child: Text('Copy URL')),
+        ],
         if (onTogglePin != null)
           PopupMenuItem(
             value: 'pin',
@@ -145,10 +167,25 @@ class _SiteMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.edit_outlined, color: LbColors.text, size: 20),
               const SizedBox(width: LbSpace.sm),
-              Text('Update', style: LbType.body),
+              Text(onCopy != null ? 'Edit' : 'Update', style: LbType.body),
             ],
           ),
         ),
+        if (AndroidEntryPoints.instance.supportsShortcuts && !site.isUnsaved)
+          PopupMenuItem(
+            value: 'shortcut',
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.add_to_home_screen,
+                  color: LbColors.text,
+                  size: 20,
+                ),
+                const SizedBox(width: LbSpace.sm),
+                Text('Add to Home screen', style: LbType.body),
+              ],
+            ),
+          ),
         PopupMenuItem(
           value: 'delete',
           child: Row(
@@ -186,6 +223,7 @@ class SiteRow extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     this.onTogglePin,
+    this.onCopy,
     this.subtitle,
     this.autofocus = false,
   });
@@ -195,6 +233,7 @@ class SiteRow extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback? onTogglePin;
+  final VoidCallback? onCopy;
 
   /// Replaces the address line ("daybook.example.com · 2 min ago").
   final String? subtitle;
@@ -252,6 +291,8 @@ class SiteRow extends StatelessWidget {
             child: _SiteMenuButton(
               site: site,
               onEdit: onEdit,
+              onOpen: onOpen,
+              onCopy: onCopy,
               onDelete: onDelete,
               onTogglePin: onTogglePin,
             ),
@@ -500,6 +541,14 @@ Future<void> showLinkOptions(
                       trailing: LbRowTrailing.none,
                       onTap: () => run(onEdit),
                     ),
+                    if (AndroidEntryPoints.instance.supportsShortcuts)
+                      LbRow(
+                        icon: Icons.add_to_home_screen,
+                        title: 'Add to Home screen',
+                        trailing: LbRowTrailing.none,
+                        onTap: () =>
+                            run(() => _requestHomeShortcut(context, site)),
+                      ),
                     LbRow(
                       icon: Icons.delete_outline_rounded,
                       title: 'Delete',

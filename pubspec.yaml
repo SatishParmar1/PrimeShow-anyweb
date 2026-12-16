@@ -15,12 +15,23 @@ dependencies:
   url_launcher: ^6.3.1           # open external links / tel: / mailto: / whatsapp:
   connectivity_plus: ^6.1.4      # offline detection + auto reload
   share_plus: ^11.0.0            # native share sheet
+  file_picker: ^10.3.10          # local link backup files
   app_links: ^6.4.0              # deep links (primeshows.org links open in the app)
   shared_preferences: ^2.3.3     # saved websites (stored on the device)
   showcaseview: 5.1.0
   animate_do: 5.4.1
+  animations: ^2.2.0
+  page_navigation_transition: ^1.1.0
   flutter_svg: ^2.3.0
   shimmer: ^3.0.0
+  firebase_core: ^5.1.0
+  firebase_messaging: ^17.0.1
+  firebase_auth: ^7.0.1
+  package_info_plus: ^9.0.1
+  shared_preferences_android: ^2.4.23
+  qr_flutter: ^4.1.0
+  html: ^0.15.7
+  mobile_scanner: ^7.5.0
 
 dev_dependencies:
   flutter_test:
@@ -32,8 +43,10 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/icon/logo_mono.png  # LinkBank wordmark (monochrome symbol on Cream)
     - assets/icon/splash.png     # loading screen
     - assets/icon/logo_mark.png  # Android TV side menu
+    - assets/icon/icon_foreground.png # LinkBank wordmark
     - assets/fonts/Inter-OFL.txt   # font licences (shown in the licence page)
     - assets/fonts/Outfit-OFL.txt
 
@@ -68,15 +81,19 @@ flutter_launcher_icons:
   min_sdk_android: 24
   adaptive_icon_background: "assets/icon/icon_background.png"
   adaptive_icon_foreground: "assets/icon/icon_foreground.png"
+  # The foreground image is already sized to the 72 dp safe zone.
+  adaptive_icon_foreground_inset: 0
 
 # ---------------------------------------------------------------------------
 # Native splash  →  dart run flutter_native_splash:create
 # ---------------------------------------------------------------------------
+# Monochrome LinkBank symbol on Cream. (assets/icon/splash.png is the Primeshows
+# site's own loading image; the app's launch splash has its own files.)
 flutter_native_splash:
-  color: "#00040A"
-  image: assets/icon/splash.png
+  color: "#FBE4D8"
+  image: assets/icon/launch_splash.png
   android_12:
-    color: "#00040A"
-    image: assets/icon/splash_android12.png
-    icon_background_color: "#00040A"
+    color: "#FBE4D8"
+    image: assets/icon/launch_splash_android12.png
+    icon_background_color: "#FBE4D8"
   web: false

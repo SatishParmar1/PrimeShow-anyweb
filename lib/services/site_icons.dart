@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -27,6 +28,7 @@ class SiteIcons extends ChangeNotifier {
   static const String _triedPrefix = 'site_icon_tried_v1:';
   static const int _maxSide = 128;
   static const int _maxBytes = 1024 * 1024;
+  static const int _maxConcurrentFetches = 4;
   static const Duration _timeout = Duration(seconds: 8);
 
   /// After a failed try, wait this long before trying again.
@@ -40,6 +42,26 @@ class SiteIcons extends ChangeNotifier {
   final Map<String, Uint8List> _icons = {};
   final Map<String, String> _origins = {};
   final Set<String> _busy = {};
+  final Queue<Completer<void>> _fetchWaiters = Queue();
+  int _activeFetches = 0;
+
+  Future<void> _acquireFetchSlot() async {
+    if (_activeFetches < _maxConcurrentFetches) {
+      _activeFetches++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _fetchWaiters.addLast(waiter);
+    await waiter.future;
+  }
+
+  void _releaseFetchSlot() {
+    if (_fetchWaiters.isNotEmpty) {
+      _fetchWaiters.removeFirst().complete();
+    } else {
+      _activeFetches--;
+    }
+  }
 
   /// Call once before the app starts.
   Future<void> init() async {
@@ -85,6 +107,7 @@ class SiteIcons extends ChangeNotifier {
     }
     _busy.add(site.id);
     notifyListeners();
+    await _acquireFetchSlot();
     final client = HttpClient()
       ..connectionTimeout = _timeout
       ..userAgent = _userAgent;
@@ -109,6 +132,7 @@ class SiteIcons extends ChangeNotifier {
       debugPrint('SiteIcons: ${site.domain}: $e');
     } finally {
       client.close(force: true);
+      _releaseFetchSlot();
       _busy.remove(site.id);
       notifyListeners();
     }

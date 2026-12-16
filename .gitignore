@@ -48,3 +48,8 @@ app.*.map.json
 android/key.properties
 *.jks
 *.keystore
+
+# Native Firebase config files (see SETUP.md). The app reads
+# lib/firebase_options.dart (public identifiers, committed) instead.
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
