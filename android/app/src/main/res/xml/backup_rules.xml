@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto Backup, Android 6 to 11 (API 23-30).
+
+  Backs up only the app's saved data: the saved links and which intro pages
+  and tours the user has seen (all in Flutter's SharedPreferences file).
+  After the app is uninstalled and installed again, Android restores this
+  file, so the app starts with the old data.
+
+  Website data (cookies, cache, local storage of the sites) is left out: it
+  can grow past the 25 MB backup limit, and sign-ins to other sites should
+  not travel to a new device.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="FlutterSharedPreferences.xml" />
+</full-backup-content>

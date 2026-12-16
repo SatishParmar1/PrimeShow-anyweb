@@ -1,9 +1,14 @@
-package com.example.prime
+package com.link.bank
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -14,8 +19,55 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
 
+    private val entryPoints = EntryPoints(this)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        entryPoints.restore(intent, savedInstanceState)
+        super.onCreate(savedInstanceState)
+        createNotificationChannel()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        entryPoints.receive(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        entryPoints.save(outState)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        entryPoints.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    /**
+     * The channel push notifications are shown in (Android 8+). Its ID must
+     * match the manifest's default_notification_channel_id, AppConfig.pushChannelId
+     * and ANDROID_CHANNEL_ID in the Apps Script. Creating it again is a no-op.
+     */
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                "primeshows_general",
+                "New shows and updates",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            )
+            channel.description = "News and updates from Primeshows"
+            manager.createNotificationChannel(channel)
+        } catch (e: Exception) {
+            // Never stop the app over a notification channel.
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        entryPoints.attach(flutterEngine.dartExecutor.binaryMessenger, isTv())
+        Telemetry.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "primeshows/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -3,7 +3,7 @@ REM One-time project setup for the Primeshows app (Windows).
 cd /d "%~dp0"
 
 echo ==^> Generating any missing Android/iOS platform files (existing files are kept)
-call flutter create --platforms=android,ios --org org.primeshows --project-name prime . || goto :error
+call flutter create --platforms=android,ios --org com.link --project-name prime . || goto :error
 
 echo ==^> Getting packages
 call flutter pub get || goto :error

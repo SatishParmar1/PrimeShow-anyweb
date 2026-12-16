@@ -84,7 +84,11 @@ class MenuLink {
 class AppConfig {
   AppConfig._();
 
+  /// The app's own name: launcher label, task switcher, store listing.
+  static const String brandName = 'LinkBank';
+
   // ---- Website -------------------------------------------------------------
+  /// The primeshows.org site's name (its saved link and loading screen).
   static const String appName = 'Primeshows';
   static const String homeUrl = 'https://primeshows.org/';
 
@@ -139,13 +143,28 @@ class AppConfig {
   /// timeout at the latest.
   static const Duration splashTimeout = Duration(seconds: 10);
 
-  // ---- Colours (taken from primeshows.org) ---------------------------------
-  static const Color backgroundColor = Color(0xFF00040A);
-  static const Color surfaceColor = Color(0xFF0A1019);
-  static const Color navBarColor = Color(0xFF080D15);
-  static const Color primaryColor = Color(0xFF1657A6);
-  static const Color accentColor = Color(0xFF4C9BFF);
-  static const Color inactiveColor = Color(0xFF8A93A6);
+  // ---- Push notifications --------------------------------------------------
+  /// Web app URL of the Google Apps Script that stores device tokens
+  /// (google_apps_script/, see SETUP.md › "Paste the URL into the app").
+  /// Paste the `https://script.google.com/macros/s/…/exec` URL here, or build
+  /// with `--dart-define=PUSH_REGISTRATION_URL=…`. Empty turns push off; it
+  /// also stays off until the Firebase config files are added.
+  static const String pushRegistrationUrl = String.fromEnvironment(
+    'PUSH_REGISTRATION_URL',
+    defaultValue:
+        'https://script.google.com/macros/s/AKfycbw465IIk-d5tN4GO0-kNnuwFkVD9Fug1F_uQgQNByhKNf_utqdUYCkjuFG6ffdyGlCLFQ/exec',
+  );
+
+  /// Android notification channel; must match `ANDROID_CHANNEL_ID` in the
+  /// Apps Script config and the channel MainActivity.kt creates.
+  static const String pushChannelId = 'primeshows_general';
+
+  /// "Last Active" in the sheet is refreshed at most this often.
+  static const Duration pushHeartbeat = Duration(hours: 24);
+
+  // ---- Colours -------------------------------------------------------------
+  // The app's colours, type and spacing live in lib/design/ (LinkBank design
+  // language). Only the focus colour injected into websites stays here.
 
   // ---- Bottom navigation ---------------------------------------------------
   static const List<AppTab> tabs = [
@@ -250,7 +269,7 @@ class AppConfig {
   static const String tvFocusColor = '#4C9BFF';
 
   // ---- CSS injected into every page ---------------------------------------
-  /// Use the `.in-app` class (added to <html>) to target the app only.
+  /// Use the `.in-app` class (added to `<html>`) to target the app only.
   static const String injectedCss = '''
 html { -webkit-tap-highlight-color: transparent; }
 html.in-app body { -webkit-touch-callout: none; }

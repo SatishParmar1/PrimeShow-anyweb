@@ -17,7 +17,7 @@ echo ==^> Installing on %DEVICE%
 adb -s %DEVICE% install -r build\app\outputs\flutter-apk\app-release.apk || goto :error
 
 echo ==^> Starting Primeshows
-adb -s %DEVICE% shell am start -n org.primeshows.primeshows/com.example.prime.MainActivity || goto :error
+adb -s %DEVICE% shell am start -n com.link.bank/.MainActivity || goto :error
 
 echo.
 echo Running. App logs (Ctrl+C to stop):

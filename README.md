@@ -78,7 +78,7 @@ flutter build ipa                    # iOS (on a Mac)
 ## Before publishing
 
 1. **Icon and logo.** The Primeshows "orbit" logo (a planet with a play button and a ring around it) is already in `assets/icon/` and `assets/brand/`. `setup.bat` / `setup.sh` turns it into the launcher icons and native splash. To change it, replace the files in `assets/icon/` with the same names and sizes (`icon.png` 1024², `icon_background.png` 1024², `icon_foreground.png` 1024² transparent with the logo inside the middle 66 %, `splash.png` 768², `splash_android12.png` 960² with the logo inside the middle 640 px circle), then run `dart run flutter_launcher_icons` and `dart run flutter_native_splash:create`. The SVG files in `assets/brand/` scale to any size for the website, social media and store listings.
-2. **Package ID.** The app ID is `org.primeshows.primeshows`. To change it, edit `applicationId` in `android/app/build.gradle.kts` and `PRODUCT_BUNDLE_IDENTIFIER` in Xcode.
+2. **Package ID.** The app ID is `com.link.bank` on every platform (Android package name, iOS and macOS bundle ID, Linux application ID). To change them, edit `applicationId` and `namespace` in `android/app/build.gradle.kts` (and move `MainActivity.kt` to the matching folder), and `PRODUCT_BUNDLE_IDENTIFIER` in Xcode. Firebase ties `google-services.json` to the exact package name, so register the new ID in Firebase and download a new file too.
 3. **Release signing (Android).** Create a keystore:
    ```bash
    keytool -genkey -v -keystore primeshows-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias primeshows
@@ -90,7 +90,7 @@ flutter build ipa                    # iOS (on a Mac)
    keyAlias=primeshows
    storeFile=C:/path/to/primeshows-release.jks
    ```
-   The build picks it up automatically. Until then, release builds use the debug key.
+   The build picks it up automatically. Until every value is filled in, release APKs use the debug key (for testing only) and `flutter build appbundle` stops with an error, because Google Play rejects debug-signed bundles. The full Play Console checklist and store graphics are in [`store/PLAY_STORE.md`](store/PLAY_STORE.md).
 4. **Verified App Links (optional).** Get your release key's SHA-256 fingerprint (`keytool -list -v -keystore primeshows-release.jks`), or copy it from Play Console › App integrity. Put it in `web_files/assetlinks.json` and upload the file to `https://primeshows.org/.well-known/assetlinks.json` (and `www.primeshows.org` if that host is used). Links will then open the app without the "Open with" chooser.
 5. **iOS Universal Links (optional).** Add the *Associated Domains* capability in Xcode (`applinks:primeshows.org`) and host an `apple-app-site-association` file on the site.
 
@@ -131,7 +131,7 @@ adb -s emulator-5554 shell getprop ro.product.cpu.abilist
   ```
   flutter build apk --debug --target-platform android-x64
   adb -s emulator-5554 install -r build\app\outputs\flutter-apk\app-debug.apk
-  adb -s emulator-5554 shell monkey -p org.primeshows.primeshows 1
+  adb -s emulator-5554 shell monkey -p com.link.bank 1
   ```
 - **The output is `x86,armeabi-v7a,armeabi`** (most Android TV emulators). The emulator translates ARM apps, so build the 32-bit ARM version and install it yourself. The included script does all of it:
   ```

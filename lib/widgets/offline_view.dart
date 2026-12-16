@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../config/app_config.dart';
+import '../design/design.dart';
 
 /// Shown when the page can't be loaded. The shell reloads automatically when
 /// the connection comes back.
@@ -9,12 +9,14 @@ class OfflineView extends StatelessWidget {
     super.key,
     required this.isOffline,
     required this.onRetry,
+    required this.siteName,
     this.retrying = false,
   });
 
   /// true → "No internet", false → generic "couldn't load" message.
   final bool isOffline;
   final VoidCallback onRetry;
+  final String siteName;
   final bool retrying;
 
   @override
@@ -22,78 +24,64 @@ class OfflineView extends StatelessWidget {
     final title = isOffline ? 'You\'re offline' : 'Couldn\'t load the page';
     final message = isOffline
         ? 'Check your Wi-Fi or mobile data. We\'ll reload automatically as soon as you\'re back online.'
-        : 'Something went wrong while loading ${AppConfig.appName}. Please try again.';
+        : 'Something went wrong while loading $siteName. Please try again.';
 
-    return Container(
-      color: AppConfig.backgroundColor,
-      padding: const EdgeInsets.symmetric(horizontal: 32),
-      alignment: Alignment.center,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 96,
-            height: 96,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppConfig.primaryColor.withValues(alpha: 0.15),
-            ),
-            child: Icon(
-              isOffline ? Icons.wifi_off_rounded : Icons.cloud_off_rounded,
-              size: 44,
-              color: AppConfig.accentColor,
-            ),
-          ),
-          const SizedBox(height: 28),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: AppConfig.inactiveColor,
-              fontSize: 15,
-              height: 1.45,
-            ),
-          ),
-          const SizedBox(height: 32),
-          SizedBox(
-            width: 180,
-            height: 48,
-            child: FilledButton.icon(
-              onPressed: retrying ? null : onRetry,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppConfig.primaryColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
+    return ColoredBox(
+      color: LbColors.page,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: LbSpace.xxl),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LbStateIcon(
+                  icon: isOffline
+                      ? Icons.wifi_off_rounded
+                      : Icons.cloud_off_rounded,
                 ),
-              ),
-              icon: retrying
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.refresh_rounded),
-              label: const Text(
-                'Retry',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
+                const SizedBox(height: LbSpace.xl),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: LbType.stateTitle,
+                  ),
+                ),
+                const SizedBox(height: LbSpace.sm),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: LbType.body.copyWith(
+                    color: LbColors.textSecondary,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: LbSpace.xxl),
+                FilledButton.icon(
+                  autofocus: true,
+                  onPressed: retrying ? null : onRetry,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(180, LbSize.button + 4),
+                  ),
+                  icon: retrying
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: LbColors.cream,
+                          ),
+                        )
+                      : const Icon(Icons.refresh_rounded),
+                  label: const Text('Retry'),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

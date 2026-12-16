@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    :root {
+      --ink: #1F2A44; --muted: #5F6368; --line: #DADCE0; --bg: #F8F9FB;
+      --accent: #1967D2; --accent-ink: #FFFFFF; --ok: #137333; --ok-bg: #E6F4EA;
+      --bad: #C5221F; --bad-bg: #FCE8E6; --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 13px/1.45 "Google Sans", Roboto, Arial, sans-serif; color: var(--ink); background: var(--bg); }
+    main { padding: 14px 14px 90px; }
+    h1 { font-size: 16px; margin: 0 0 2px; }
+    .sub { color: var(--muted); margin: 0 0 14px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 12px; }
+    .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+    label { display: block; font-weight: 500; margin: 10px 0 4px; }
+    label:first-of-type { margin-top: 0; }
+    .row { display: flex; justify-content: space-between; align-items: baseline; }
+    .count { color: var(--muted); font-size: 11px; font-weight: 400; }
+    input, textarea, select {
+      width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+      font: inherit; color: inherit; background: #fff;
+    }
+    textarea { resize: vertical; min-height: 70px; }
+    input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .hint { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .hidden { display: none !important; }
+    /* Preview: an Android-style notification card */
+    .phone { background: linear-gradient(160deg, #2b3a5c, #11182b); border-radius: 14px; padding: 14px 10px; }
+    .notif { background: rgba(255,255,255,.95); border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+    .notif .app { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
+    .notif .t { font-weight: 600; word-break: break-word; }
+    .notif .b { color: #3c4043; word-break: break-word; white-space: pre-wrap; }
+    .notif img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; grid-row: 2 / span 2; grid-column: 2; }
+    .link { color: #cfd8ea; font-size: 11px; margin-top: 8px; word-break: break-all; }
+    footer { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--line); padding: 10px 14px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    button { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 8px; padding: 9px 6px; font: inherit; font-weight: 600; cursor: pointer; min-height: 38px; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    button:disabled { opacity: .55; cursor: default; }
+    #status { border-radius: 8px; padding: 10px; margin-bottom: 12px; white-space: pre-wrap; }
+    #status.ok { background: var(--ok-bg); color: var(--ok); }
+    #status.bad { background: var(--bad-bg); color: var(--bad); }
+    #status.info { background: #E8F0FE; color: var(--accent); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Send notification</h1>
+  <p class="sub">FCM HTTP v1 · times in Asia/Kolkata (IST)</p>
+
+  <div id="status" class="hidden" role="status" aria-live="polite"></div>
+
+  <section class="card">
+    <h2>Message</h2>
+    <label for="title"><span class="row"><span>Title</span><span class="count" id="titleCount"></span></span></label>
+    <input id="title" autocomplete="off" required>
+    <label for="body"><span class="row"><span>Description</span><span class="count" id="bodyCount"></span></span></label>
+    <textarea id="body" required></textarea>
+    <label for="image">Image URL <span class="count">(optional)</span></label>
+    <input id="image" type="url" placeholder="https://…" autocomplete="off">
+    <label for="link">Deep link <span class="count">(optional)</span></label>
+    <input id="link" placeholder="https://primeshows.org/movie/123" autocomplete="off">
+    <div class="hint" id="linkHint"></div>
+  </section>
+
+  <section class="card">
+    <h2>Audience</h2>
+    <label for="targetType">Send to</label>
+    <select id="targetType">
+      <option value="all">All users</option>
+      <option value="selected">Selected users (Users › Select)</option>
+      <option value="individual">Individual user</option>
+      <option value="android">Android users</option>
+      <option value="ios">iOS users</option>
+      <option value="app_version">App version</option>
+    </select>
+    <div id="valueWrap" class="hidden">
+      <label for="targetValue" id="valueLabel">Value</label>
+      <input id="targetValue" autocomplete="off">
+    </div>
+    <div class="hint">Only active devices that allow notifications are counted.</div>
+    <label for="testId">Test device (Installation ID)</label>
+    <input id="testId" autocomplete="off" placeholder="used by Send Test">
+  </section>
+
+  <section class="card">
+    <h2>Schedule <span class="count">(optional)</span></h2>
+    <label for="scheduleAt">Date and time (IST)</label>
+    <input id="scheduleAt" type="datetime-local">
+  </section>
+
+  <section class="card">
+    <h2>Preview</h2>
+    <div class="phone">
+      <div class="notif">
+        <div class="app">🔔 App · now</div>
+        <div class="t" id="pTitle">Title</div>
+        <img id="pImage" class="hidden" alt="">
+        <div class="b" id="pBody">Description</div>
+      </div>
+      <div class="link" id="pLink"></div>
+    </div>
+  </section>
+</main>
+<footer>
+  <button id="btnTest" type="button">Send Test</button>
+  <button id="btnSchedule" type="button">Schedule</button>
+  <button id="btnSend" type="button" class="primary">Send</button>
+</footer>
+
+<script>
+  var PRESET = <?!= preset ?>;
+  var ctx = { maxTitle: 120, maxBody: 1000 };
+  var $ = function (id) { return document.getElementById(id); };
+  var busy = false;
+
+  function form(mode) {
+    return {
+      title: $('title').value, body: $('body').value, image: $('image').value.trim(), link: $('link').value.trim(),
+      targetType: $('targetType').value, targetValue: $('targetValue').value.trim(),
+      testInstallationId: $('testId').value.trim(), scheduleAt: $('scheduleAt').value, mode: mode
+    };
+  }
+
+  function show(kind, text) {
+    var s = $('status');
+    s.className = kind;
+    s.textContent = text;
+    s.scrollIntoView({ block: 'nearest' });
+  }
+
+  function setBusy(on) {
+    busy = on;
+    ['btnTest', 'btnSchedule', 'btnSend'].forEach(function (id) { $(id).disabled = on; });
+  }
+
+  function call(fn, arg) {
+    return new Promise(function (resolve, reject) {
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](arg);
+    });
+  }
+
+  function errText(e) { return (e && e.message) ? e.message : String(e); }
+
+  function updateTarget() {
+    var t = $('targetType').value;
+    $('valueWrap').classList.toggle('hidden', t !== 'individual' && t !== 'app_version');
+    $('valueLabel').textContent = t === 'individual' ? 'Installation ID or User ID' : 'App version (e.g. 1.0.0)';
+  }
+
+  function updatePreview() {
+    var title = $('title').value, body = $('body').value, image = $('image').value.trim(), link = $('link').value.trim();
+    $('pTitle').textContent = title || 'Title';
+    $('pBody').textContent = body || 'Description';
+    $('titleCount').textContent = title.length + ' / ' + ctx.maxTitle;
+    $('bodyCount').textContent = body.length + ' / ' + ctx.maxBody;
+    var img = $('pImage');
+    if (/^https:\/\/\S+$/i.test(image)) { img.src = image; img.classList.remove('hidden'); }
+    else { img.removeAttribute('src'); img.classList.add('hidden'); }
+    $('pLink').textContent = link ? 'Opens: ' + link : 'Opens the app';
+  }
+
+  function audienceName() {
+    var sel = $('targetType');
+    var name = sel.options[sel.selectedIndex].text;
+    var v = $('targetValue').value.trim();
+    return v && !$('valueWrap').classList.contains('hidden') ? name + ' (' + v + ')' : name;
+  }
+
+  async function sendOrSchedule(mode) {
+    if (busy) return;
+    var f = form(mode);
+    if (mode === 'schedule' && !f.scheduleAt) { show('bad', 'Choose a date and time to schedule.'); return; }
+    setBusy(true);
+    show('info', 'Counting recipients…');
+    try {
+      var preview = await call('previewAudience', f);
+      if (!preview.count) { show('bad', 'No active device with notifications allowed matches this audience.'); return; }
+      var question = mode === 'schedule'
+        ? 'Schedule this notification for ' + audienceName() + ' at ' + f.scheduleAt.replace('T', ' ') +
+          ' IST?\n\nIt currently reaches ' + preview.count + ' device(s).'
+        : 'Send this notification to ' + preview.count + ' device(s)?\n\nAudience: ' + audienceName();
+      if (!window.confirm(question)) { show('info', 'Not sent.'); return; }
+      f.expectedCount = preview.count;
+      show('info', mode === 'schedule' ? 'Scheduling…' : 'Sending…');
+      var r = await call('submitNotification', f);
+      show('ok', r.message + '\nID: ' + r.id + '\nStatus: ' + r.status);
+    } catch (e) {
+      show('bad', errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest() {
+    if (busy) return;
+    var f = form('test');
+    setBusy(true);
+    show('info', 'Sending test…');
+    try {
+      var r = await call('submitNotification', f);
+      show('ok', 'Test: ' + r.status + '\nID: ' + r.id + '\nAccepted by FCM means it was handed over, not that the phone showed it.');
+    } catch (e) {
+      show('bad', errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  ['title', 'body', 'image', 'link'].forEach(function (id) { $(id).addEventListener('input', updatePreview); });
+  $('targetType').addEventListener('change', updateTarget);
+  $('btnSend').addEventListener('click', function () { sendOrSchedule('send'); });
+  $('btnSchedule').addEventListener('click', function () { sendOrSchedule('schedule'); });
+  $('btnTest').addEventListener('click', sendTest);
+
+  $('targetType').value = PRESET.targetType || 'all';
+  updateTarget();
+  updatePreview();
+  if (PRESET.schedule) $('scheduleAt').focus(); else $('title').focus();
+
+  call('getSidebarContext').then(function (c) {
+    ctx = c;
+    $('title').maxLength = c.maxTitle;
+    $('body').maxLength = c.maxBody;
+    $('testId').value = c.testInstallationId || '';
+    $('linkHint').textContent = 'Allowed: https://' + c.linkHosts.split(',').join(', https://') + ' and ' + c.linkScheme + '://';
+    updatePreview();
+  }).catch(function (e) { show('bad', errText(e)); });
+</script>
+</body>
+</html>
